@@ -1,0 +1,21 @@
+[Unit]
+Description=WhereHouse QR label submission
+Wants=cups.socket
+After=cups.socket
+
+[Service]
+User=wherehouse-printers
+WorkingDirectory=/opt/wherehouse/device-service
+StateDirectory=wherehouse-label-print
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B -m device_service.appliance_printing
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=14s
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

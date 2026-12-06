@@ -1,5 +1,5 @@
 import { apiRequest } from '../client'
-import type { IdentifierMedium, IdentifierResolution, IdentifierTargetType, PhysicalIdentifier } from '../types'
+import type { IdentifierMedium, IdentifierResolution, IdentifierTargetType, LabelPrintResult, PhysicalIdentifier } from '../types'
 
 export function createIdentifier(token: string, targetType: IdentifierTargetType, targetId: string, medium: IdentifierMedium): Promise<PhysicalIdentifier> {
   return apiRequest('/identifiers', { method: 'POST', token, body: { target_type: targetType, target_id: targetId, medium } })
@@ -11,6 +11,16 @@ export function resolveIdentifier(token: string, publicId: string): Promise<Iden
 
 export function activateIdentifier(token: string, identifierId: string): Promise<PhysicalIdentifier> {
   return apiRequest(`/identifiers/${encodeURIComponent(identifierId)}/activate`, { method: 'POST', token })
+}
+
+export function printIdentifierLabel(
+  token: string, workspaceId: string, publicId: string, operationId: string,
+): Promise<LabelPrintResult> {
+  return apiRequest(`/workspaces/${encodeURIComponent(workspaceId)}/identifiers/${encodeURIComponent(publicId)}/print`, {
+    method: 'POST',
+    token,
+    body: { operation_id: operationId },
+  })
 }
 
 export function parseIdentifierPayload(value: string): { publicId: string; version: number } | null {

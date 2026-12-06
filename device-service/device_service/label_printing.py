@@ -1,0 +1,180 @@
+"""Print one canonical QR label through the appliance's configured CUPS queue."""
+
+import asyncio
+import os
+import re
+import sqlite3
+from contextlib import closing, suppress
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from .cups import CupsDiscoveryProvider
+from .discovery import ConnectionType, DiscoveryUnavailable, device_payload
+
+QUEUE = "wherehouse-labels"
+CUPS_SOCKET = "/run/cups/cups.sock"
+READY_TEST = Path(__file__).with_name("printer-ready.test")
+QR_PAYLOAD = re.compile(r"wherehouse://identify/v1/idn_[A-Za-z0-9_-]{1,60}")
+OPERATION_ID = re.compile(r"[0-9a-f]{64}")
+JOB_ID = re.compile(rf"request id is ({QUEUE}-[0-9]+)\b")
+
+
+async def command(*arguments: str, timeout: float) -> tuple[int, str]:
+    process = await asyncio.create_subprocess_exec(
+        *arguments,
+        env={**os.environ, "LC_ALL": "C"},
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(timeout):
+            output, _ = await process.communicate()
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+    return process.returncode, output.decode(errors="replace")
+
+
+def render_label(payload: str, destination: Path) -> None:
+    # ReportLab is supplied by the appliance OS. Discovery has no rendering dependency.
+    from reportlab.graphics import renderPDF
+    from reportlab.graphics.barcode.qr import QrCodeWidget
+    from reportlab.graphics.shapes import Drawing
+    from reportlab.lib.units import mm
+
+    size = 22 * mm
+    image = Drawing(size, size)
+    image.add(QrCodeWidget(payload, barWidth=size, barHeight=size, barBorder=4))
+    renderPDF.drawToFile(image, str(destination), title="WhereHouse QR label")
+
+
+async def queue_readiness() -> str:
+    code, output = await command(
+        "lpstat", "-h", CUPS_SOCKET, "-p", QUEUE, "-a", QUEUE, "-v", QUEUE, timeout=2
+    )
+    if code != 0:
+        code, status = await command("lpstat", "-h", CUPS_SOCKET, "-r", timeout=2)
+        return "not_configured" if code == 0 and "scheduler is running" in status else "unavailable"
+    if not re.search(
+        rf"^printer {QUEUE} (?:is idle|is ready|now printing)\b", output, re.MULTILINE
+    ):
+        return "offline"
+    if not re.search(rf"^{QUEUE} accepting requests\b", output, re.MULTILINE):
+        return "offline"
+    match = re.search(rf"^device for {QUEUE}: (\S+)$", output, re.MULTILINE)
+    if match is None:
+        return "not_configured"
+    uri = urlsplit(match.group(1))
+    if uri.scheme not in {"ipp", "ipps"} or not uri.hostname or uri.username is not None:
+        return "not_configured"
+    try:
+        code, _ = await command(
+            "ipptool", "-q", "-T", "3", match.group(1), str(READY_TEST), timeout=4
+        )
+    except TimeoutError:
+        return "offline"
+    return "ready" if code == 0 else "offline"
+
+
+def existing_result(db: sqlite3.Connection, operation_id: str, fingerprint: str) -> dict | None:
+    row = db.execute(
+        "SELECT fingerprint, job_id FROM submissions WHERE operation_id = ?", (operation_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    if row[0] != fingerprint:
+        return {"status": "conflict"}
+    if row[1] is None:
+        return {"status": "uncertain"}
+    return {"status": "queued", "jobId": row[1]}
+
+
+async def discovery_result(status: str) -> dict:
+    try:
+        devices = await CupsDiscoveryProvider(server=CUPS_SOCKET, timeout=6).discover()
+    except (DiscoveryUnavailable, TimeoutError):
+        return {"status": status, "discoveryAvailable": False, "devices": []}
+    return {
+        "status": status,
+        "discoveryAvailable": True,
+        "devices": [
+            device_payload(device)
+            for device in devices
+            if device.connection_type is ConnectionType.Network
+            and device.manufacturer == "Brother"
+            and device.model in {"QL-820NWB", "QL-820NWBC"}
+        ],
+    }
+
+
+async def print_label(operation_id: str, payload: str, ledger: Path) -> dict:
+    if not OPERATION_ID.fullmatch(operation_id) or not QR_PAYLOAD.fullmatch(payload):
+        return {"status": "invalid"}
+    fingerprint = sha256(payload.encode()).hexdigest()
+    with closing(sqlite3.connect(ledger, timeout=0.25)) as db:
+        with db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS submissions "
+                "(operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, job_id TEXT)"
+            )
+        if result := existing_result(db, operation_id, fingerprint):
+            return result
+
+        try:
+            readiness = await queue_readiness()
+        except (OSError, TimeoutError):
+            readiness = "unavailable"
+        if readiness != "ready":
+            return await discovery_result(readiness)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "label.pdf"
+            render_label(payload, path)
+            with db:
+                claimed = db.execute(
+                    "INSERT OR IGNORE INTO submissions(operation_id, fingerprint) VALUES (?, ?)",
+                    (operation_id, fingerprint),
+                ).rowcount
+            if not claimed:
+                return existing_result(db, operation_id, fingerprint) or {"status": "uncertain"}
+
+            # The claim is durable before CUPS sees the job. An interrupted or ambiguous
+            # submission can be queried with the same ID without sending a second label.
+            try:
+                code, output = await command(
+                    "lp",
+                    "-h",
+                    CUPS_SOCKET,
+                    "-d",
+                    QUEUE,
+                    "-n",
+                    "1",
+                    "-t",
+                    "WhereHouse QR label",
+                    "-o",
+                    "job-sheets=none",
+                    "-o",
+                    "print-scaling=none",
+                    str(path),
+                    timeout=5,
+                )
+            except (OSError, TimeoutError):
+                return {"status": "uncertain"}
+            match = JOB_ID.search(output) if code == 0 else None
+            if match is None:
+                return {"status": "uncertain"}
+            job_id = match.group(1)
+            try:
+                with db:
+                    db.execute(
+                        "UPDATE submissions SET job_id = ? WHERE operation_id = ?",
+                        (job_id, operation_id),
+                    )
+            except sqlite3.Error:
+                return {"status": "uncertain"}
+            return {"status": "queued", "jobId": job_id}

@@ -1,0 +1,12 @@
+[Unit]
+Description=WhereHouse QR label print socket
+
+[Socket]
+ListenStream=/run/wherehouse/label-print.sock
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

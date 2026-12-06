@@ -35,9 +35,10 @@ systemctl enable docker.service
 systemctl enable avahi-daemon.service
 test -x /usr/lib/cups/backend/usb
 test -x /usr/lib/cups/backend/dnssd
+python3 -B -c 'from reportlab.graphics.barcode.qr import QrCodeWidget'
 /opt/wherehouse/deploy/raspberry-pi/configure-cups.sh
 rm /opt/wherehouse/deploy/raspberry-pi/configure-cups.sh
-systemctl enable cups.socket wherehouse-printer-discovery.socket
+systemctl enable cups.socket wherehouse-printer-discovery.socket wherehouse-label-print.socket
 systemctl enable wherehouse.service
 systemctl enable wherehouse-update.service
 systemctl enable wherehouse-avahi.service

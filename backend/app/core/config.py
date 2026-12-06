@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     appliance_data_dir: str = "/data"
     appliance_update_socket: str = "/run/wherehouse/ops.sock"
     printer_discovery_socket: str = "/run/wherehouse/printers.sock"
+    label_print_socket: str = "/run/wherehouse/label-print.sock"
     storage_management_enabled: bool = False
     storage_warning_free_bytes: int = 2 * 1024 * 1024 * 1024
     storage_critical_free_bytes: int = 512 * 1024 * 1024

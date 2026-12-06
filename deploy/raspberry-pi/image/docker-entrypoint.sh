@@ -31,6 +31,7 @@ git -C "$repository" archive --format=tar HEAD | tar -xf - -C "$overlay/opt/wher
 rm -rf "$overlay/opt/wherehouse/deploy/raspberry-pi/image"
 cp "$repository/deploy/raspberry-pi/systemd/"*.service "$overlay/etc/systemd/system/"
 cp "$repository/deploy/raspberry-pi/systemd/wherehouse-printer-discovery.socket" "$overlay/etc/systemd/system/"
+cp "$repository/deploy/raspberry-pi/systemd/wherehouse-label-print.socket" "$overlay/etc/systemd/system/"
 install -m 0755 "$repository/deploy/raspberry-pi/image/configure-cups.sh" \
   "$overlay/opt/wherehouse/deploy/raspberry-pi/configure-cups.sh"
 if [ -f /run/wherehouse-update-key.pem ]; then

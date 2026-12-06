@@ -32,8 +32,14 @@ done
 require_enabled docker.service
 require_enabled cups.socket
 require_enabled wherehouse-printer-discovery.socket
+require_enabled wherehouse-label-print.socket
 require_file /etc/systemd/system/wherehouse-printer-discovery@.service
+require_file /etc/systemd/system/wherehouse-label-print@.service
 require_file /opt/wherehouse/device-service/device_service/appliance.py
+require_file /opt/wherehouse/device-service/device_service/appliance_printing.py
+require_file /opt/wherehouse/device-service/device_service/printer-ready.test
+require_executable /usr/bin/ipptool
+require_executable /usr/bin/lp
 require_executable /usr/sbin/lpinfo
 require_executable /usr/lib/cups/backend/usb
 require_executable /usr/lib/cups/backend/dnssd
