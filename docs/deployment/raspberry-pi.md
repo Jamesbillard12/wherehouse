@@ -72,28 +72,78 @@ Use a Pi image that includes the label print service. Application OTA can ship t
 changes. Installing the print socket, PDF renderer, and IPP readiness tools requires the
 corresponding appliance image.
 
-Connect the QL-820NWB to the Pi's LAN and enable AirPrint on the printer. The Pi can use Ethernet
-or Wi-Fi. From the Pi console or an existing owner-admin session, find the Brother's IPP endpoint
-with `ippfind --print`. Create a CUPS queue named `wherehouse-labels` with the advertised
-`ipp://` or `ipps://` URI. The label queue is separate from your system default printer.
+Connect a network printer to the Pi's LAN and enable IPP or AirPrint on the printer. The
+Pi can use Ethernet or Wi-Fi. From the Pi console or an existing owner-admin session, run
+`ippfind --print` to find the printer's endpoint. Create a CUPS queue named `wherehouse-labels`
+with the advertised `ipp://` or `ipps://` URI. A USB printer can use a `usb://` queue with
+a compatible CUPS driver that defines the media and printable area.
 
 ```sh
-sudo lpadmin -p wherehouse-labels -E -v '<BROTHER_IPP_URI>' -m everywhere -o printer-error-policy=abort-job
+sudo lpadmin -p wherehouse-labels -E -v '<PRINTER_IPP_URI>' -m everywhere -o printer-error-policy=abort-job
 lpoptions -p wherehouse-labels -l
 # Replace LABEL_MEDIA with the queue's option for the loaded roll.
 sudo lpadmin -p wherehouse-labels -o media-default=LABEL_MEDIA
 ```
 
-Use a roll whose printable area fits a 22 mm square. From an item or container, open **Print QR**
-and select **Print QR label**. The Pi produces one QR-only PDF and returns the CUPS job ID. A queued
-job confirms scheduler acceptance. Check the physical label and scan it to validate output. The
-Pi checks the configured IPP endpoint before queueing. If the printer is unreachable or the queue
-is missing, the dialog reports whether discovery can see the Brother on the network.
+Set the queue's default to the loaded stock. Use a finite page length for continuous rolls,
+such as `Custom.62x30mm`. From an item or container, open **Print QR**. The preview uses
+the same media, margins, QR code, saved target name, and code as the printed label. On short,
+wide labels, the text sits beside the QR code. On taller labels, it sits below. Long names can
+be shortened to fit. When the printer layout is unavailable, the dialog shows the QR code and
+indicates that the printer preview is unavailable.
 
-Repeat the web workflow with the printer powered off. Confirm discovery feedback and that no job
-was queued. Power it back on, retry from the same dialog, and confirm one label prints with no
-browser print dialog. Check the printer and label dimensions on physical hardware before relying
-on this path.
+Choose **Compact QR only** for tools and other small surfaces. It prints the same identifier
+with a QR area up to 18 mm wide, including the quiet zone. The configured stock still determines
+the sticker dimensions. Use narrower stock or trim the excess when a smaller sticker is needed.
+
+Select **Print QR label**. A queued CUPS job confirms scheduler acceptance. Check the printed
+size and text, scan the QR code, and confirm cutter behavior on the printer. A network queue is
+probed directly before submission. If that queue is unreachable or missing, the dialog shows
+the results of a network discovery scan. A USB driver can report a later device disconnect as
+a queue or job error.
+
+#### Cutter behavior
+
+The QL-820NWB reported IPP trimming support while its generated CUPS driver defaulted
+`CutMedia` to `None`. The old QR-only PDF also used a fixed 22 mm square and omitted the
+target's name and code. WhereHouse now requests per-page trimming when supported, falls back
+to a supported job-end or automatic trim, and lets printers without a cutter run ordinary jobs.
+IPP uses standard finishing values. CUPS driver options are sent only when the queue exposes
+them.
+
+Owner administrators can set the following in `/etc/default/wherehouse-label-print`. The
+socket starts a new service for each request and reads the file on activation.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `WHEREHOUSE_LABEL_CUT_EVERY` | `1` | Cut after each label. `0` disables periodic cutting. |
+| `WHEREHOUSE_LABEL_CUT_AT_END` | `1` | Cut at the end of the job. `0` disables the end cut. |
+| `WHEREHOUSE_LABEL_RASTER_STOCK` | Unset | Keep the standard CUPS PDF path. A supported stock selects Brother raster instead. |
+
+On the PDF path, per-page cutting, end-of-job cutting (frequency `0` with end cutting
+enabled), and no cutting (both `0`) depend on printer and driver support. Independent end
+cutting with a positive frequency or intervals above one require a compatible raster printer.
+CUPS converts PDF jobs to the printer's supported format.
+
+The opt-in raster path requires a separate raw CUPS queue named `wherehouse-labels-raster`
+pointed to `socket://<same-brother-host>:9100`. Keep the existing IPP queue for readiness checks.
+On CUPS versions with raw queue support, create it with:
+
+```sh
+sudo lpadmin -p wherehouse-labels-raster -E -m raw \
+  -v 'socket://<same-brother-host>:9100' -o printer-error-policy=abort-job \
+  -o printer-is-shared=false
+```
+
+Use stock matching the loaded monochrome roll, such as `62x30-roll`, `29x90-die-cut`, or
+`62x100-die-cut`. This path emits Brother raster, including the auto-cut flag, interval, end
+flag, per-page print terminator, and final print-and-feed byte. It refuses an IPP destination,
+another printer, or an unsupported stock. The
+[Brother raster reference](https://download.brother.com/welcome/docp100278/cv_ql800_eng_raster_101.pdf)
+specifies the command bytes and media offsets.
+
+The web button submits one label. The print service batches up to 25 QR payloads in a single
+job when called with a `payloads` array. Cut intervals apply within that job.
 
 ### Physical validation
 

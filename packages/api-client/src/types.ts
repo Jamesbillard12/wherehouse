@@ -82,6 +82,8 @@ export type PrinterDiscovery = {
   }[]
 }
 
+export type LabelFormat = 'standard' | 'compact'
+
 export type LabelPrintResult = {
   status: 'queued' | 'offline' | 'not_configured' | 'unavailable' | 'uncertain' | 'conflict'
   job_id: string | null

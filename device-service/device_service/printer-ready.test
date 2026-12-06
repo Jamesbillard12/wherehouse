@@ -1,13 +1,12 @@
 {
-  NAME "Brother label printer ready"
+  NAME "Configured IPP label printer ready"
   OPERATION Get-Printer-Attributes
   GROUP operation-attributes-tag
   ATTR charset attributes-charset utf-8
   ATTR language attributes-natural-language en
   ATTR uri printer-uri $uri
-  ATTR keyword requested-attributes printer-state,printer-is-accepting-jobs,printer-make-and-model
+  ATTR keyword requested-attributes printer-state,printer-is-accepting-jobs,printer-make-and-model,finishings-supported,media-col-ready,media-col-default
   STATUS successful-ok
   EXPECT printer-state OF-TYPE enum WITH-VALUE 3,4
   EXPECT printer-is-accepting-jobs OF-TYPE boolean WITH-VALUE true
-  EXPECT printer-make-and-model WITH-VALUE /[Bb][Rr][Oo][Tt][Hh][Ee][Rr].*[Qq][Ll]-820[Nn][Ww][Bb]/
 }

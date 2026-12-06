@@ -13,6 +13,7 @@ from app.application.identifiers.capabilities import (
 )
 from app.models import IdentifierMedium
 
+LabelFormat = Literal["standard", "compact"]
 PrintStatus = Literal["queued", "offline", "not_configured", "unavailable", "uncertain", "conflict"]
 
 
@@ -24,8 +25,41 @@ class LabelPrintResult:
     discovery_available: bool = False
 
 
+@dataclass(frozen=True)
+class LabelContent:
+    payload: str
+    name: str
+    code: str
+    format: LabelFormat = "standard"
+
+
 class LabelPrinter(Protocol):
-    async def submit(self, operation_id: str, payload: str) -> LabelPrintResult: ...
+    async def submit(self, operation_id: str, label: LabelContent) -> LabelPrintResult: ...
+
+    async def preview(self, label: LabelContent) -> str | None: ...
+
+
+async def identifier_label(
+    session: AsyncSession, actor: ActorContext, public_id: str, label_format: LabelFormat
+) -> tuple[UUID, LabelContent]:
+    identifier, target = await resolve_identifier(session, actor, public_id)
+    if identifier.medium is not IdentifierMedium.QR or identifier.payload_version != 1:
+        raise InvalidIdentifierTransition("Only active version 1 QR identifiers can be printed")
+    payload = identifier_payload(identifier.public_id, identifier.payload_version)
+    if label_format == "compact":
+        return identifier.workspace_id, LabelContent(payload, "", "", label_format)
+    return identifier.workspace_id, LabelContent(payload, target.name, target.code)
+
+
+async def preview_identifier_label(
+    session: AsyncSession,
+    actor: ActorContext,
+    public_id: str,
+    printer: LabelPrinter,
+    label_format: LabelFormat = "standard",
+) -> str | None:
+    _, label = await identifier_label(session, actor, public_id, label_format)
+    return await printer.preview(label)
 
 
 async def print_identifier_label(
@@ -34,12 +68,8 @@ async def print_identifier_label(
     public_id: str,
     operation_id: UUID,
     printer: LabelPrinter,
+    label_format: LabelFormat = "standard",
 ) -> LabelPrintResult:
-    identifier, _ = await resolve_identifier(session, actor, public_id)
-    if identifier.medium is not IdentifierMedium.QR or identifier.payload_version != 1:
-        raise InvalidIdentifierTransition("Only active version 1 QR identifiers can be printed")
-
-    # The printer receives the canonical opaque payload and a scoped operation key.
-    operation_key = sha256(f"{identifier.workspace_id}:{actor.user_id}:{operation_id}".encode())
-    payload = identifier_payload(identifier.public_id, identifier.payload_version)
-    return await printer.submit(operation_key.hexdigest(), payload)
+    workspace_id, label = await identifier_label(session, actor, public_id, label_format)
+    operation_key = sha256(f"{workspace_id}:{actor.user_id}:{operation_id}".encode())
+    return await printer.submit(operation_key.hexdigest(), label)

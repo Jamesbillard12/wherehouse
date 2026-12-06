@@ -260,6 +260,8 @@
 .label-dialog-heading { border-bottom: 1px solid var(--line); padding: 1.25rem 1.5rem; }
 .item-label-print { display: grid; justify-items: center; margin: 1.5rem; border: 2px solid #101828; border-radius: 12px; padding: 1.25rem; text-align: center; }
 .item-label-print img { width: 240px; height: 240px; }
+.item-label-print--media { padding: 0; overflow: hidden; }
+.item-label-print--media img { width: 100%; height: auto; max-height: 55vh; object-fit: contain; }
 .label-qr-loading { width: 240px; height: 240px; border-radius: 8px; background: linear-gradient(90deg, #f2f4f7 25%, #e4e7ec 50%, #f2f4f7 75%); background-size: 200% 100%; animation: label-loading 1.2s infinite linear; }
 .item-label-print strong { max-width: 100%; margin-top: 0.65rem; overflow: hidden; color: #101828; font-size: 1.15rem; text-overflow: ellipsis; white-space: nowrap; }
 .item-label-print span { margin-top: 0.3rem; color: #344054; font: 800 0.88rem/1 monospace; letter-spacing: 0.08em; }
