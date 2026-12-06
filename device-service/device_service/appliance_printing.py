@@ -19,18 +19,23 @@ def read_request(request: bytes) -> tuple[str | None, tuple[Label, ...]]:
         raise ValueError("Invalid print request")
 
     fields = set(body)
+    compact = body.get("format") == "compact"
+    if compact:
+        fields.remove("format")
     label_fields = {"payload", "name", "code"}
     if (
         fields - label_fields in ({"version", "operationId"}, {"version", "operation"})
         and label_fields.issubset(fields)
         and all(isinstance(body[field], str) for field in label_fields)
     ):
-        label = Label(body["payload"], body["name"], body["code"])
+        label = Label(body["payload"], body["name"], body["code"], compact)
         if body.get("operation") == "preview":
             return None, (label,)
         if isinstance(body.get("operationId"), str):
             return body["operationId"], (label,)
 
+    if compact:
+        raise ValueError("Compact format requires a single label request")
     operation_id = body.get("operationId")
     if isinstance(operation_id, str):
         if fields == {"version", "operationId", "payload"} and isinstance(body["payload"], str):

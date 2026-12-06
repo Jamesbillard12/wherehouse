@@ -204,7 +204,11 @@ async def print_labels(operation_id: str, labels: tuple[Label, ...], ledger: Pat
         return {"status": "invalid"}
     # All metadata is re-resolved on every retry. Keep the original operation
     # fingerprint so retries across label edits or host upgrades cannot resubmit.
-    fingerprint = sha256("\n".join(label.payload for label in labels).encode()).hexdigest()
+    fingerprint = sha256(
+        "\n".join(
+            f"compact:{label.payload}" if label.compact else label.payload for label in labels
+        ).encode()
+    ).hexdigest()
     with closing(sqlite3.connect(ledger, timeout=0.25)) as db:
         with db:
             db.execute(

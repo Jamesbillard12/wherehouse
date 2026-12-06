@@ -21,9 +21,16 @@ class ApplianceLabelPrinter:
         result = json.loads(response) if response.endswith(b"\n") else {}
         return result if isinstance(result, dict) else {}
 
+    @staticmethod
+    def label_fields(label: LabelContent) -> dict:
+        fields = asdict(label)
+        if label.format == "standard":
+            del fields["format"]
+        return fields
+
     async def preview(self, label: LabelContent) -> str | None:
         try:
-            result = await self.request({"operation": "preview", **asdict(label)})
+            result = await self.request({"operation": "preview", **self.label_fields(label)})
         except (OSError, TimeoutError, ValueError):
             return None
         png = result.get("png")
@@ -31,7 +38,7 @@ class ApplianceLabelPrinter:
 
     async def submit(self, operation_id: str, label: LabelContent) -> LabelPrintResult:
         try:
-            result = await self.request({"operationId": operation_id, **asdict(label)})
+            result = await self.request({"operationId": operation_id, **self.label_fields(label)})
         except (FileNotFoundError, ConnectionRefusedError, PermissionError):
             return LabelPrintResult("unavailable")
         except (OSError, TimeoutError, ValueError):

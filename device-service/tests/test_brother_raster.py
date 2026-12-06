@@ -80,3 +80,14 @@ def test_print_socket_accepts_authoritative_label_text_and_preview():
     label = Label("one", "Shelf A", "BIN-001")
     assert read_request(b'{"operationId":"op",' + fields + b"}\n") == ("op", (label,))
     assert read_request(b'{"operation":"preview",' + fields + b"}\n") == (None, (label,))
+
+
+def test_socket_accepts_compact_for_preview_and_print_only_on_structured_labels():
+    from device_service.appliance_printing import read_request
+
+    fields = b'"version":1,"payload":"one","name":"","code":"","format":"compact"'
+    label = Label("one", compact=True)
+    assert read_request(b'{"operationId":"op",' + fields + b"}\n") == ("op", (label,))
+    assert read_request(b'{"operation":"preview",' + fields + b"}\n") == (None, (label,))
+    with pytest.raises(ValueError):
+        read_request(b'{"version":1,"operationId":"op","payloads":["one"],"format":"compact"}\n')

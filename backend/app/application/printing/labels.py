@@ -13,6 +13,7 @@ from app.application.identifiers.capabilities import (
 )
 from app.models import IdentifierMedium
 
+LabelFormat = Literal["standard", "compact"]
 PrintStatus = Literal["queued", "offline", "not_configured", "unavailable", "uncertain", "conflict"]
 
 
@@ -29,6 +30,7 @@ class LabelContent:
     payload: str
     name: str
     code: str
+    format: LabelFormat = "standard"
 
 
 class LabelPrinter(Protocol):
@@ -38,20 +40,25 @@ class LabelPrinter(Protocol):
 
 
 async def identifier_label(
-    session: AsyncSession, actor: ActorContext, public_id: str
+    session: AsyncSession, actor: ActorContext, public_id: str, label_format: LabelFormat
 ) -> tuple[UUID, LabelContent]:
     identifier, target = await resolve_identifier(session, actor, public_id)
     if identifier.medium is not IdentifierMedium.QR or identifier.payload_version != 1:
         raise InvalidIdentifierTransition("Only active version 1 QR identifiers can be printed")
-    return identifier.workspace_id, LabelContent(
-        identifier_payload(identifier.public_id, identifier.payload_version), target.name, target.code
-    )
+    payload = identifier_payload(identifier.public_id, identifier.payload_version)
+    if label_format == "compact":
+        return identifier.workspace_id, LabelContent(payload, "", "", label_format)
+    return identifier.workspace_id, LabelContent(payload, target.name, target.code)
 
 
 async def preview_identifier_label(
-    session: AsyncSession, actor: ActorContext, public_id: str, printer: LabelPrinter
+    session: AsyncSession,
+    actor: ActorContext,
+    public_id: str,
+    printer: LabelPrinter,
+    label_format: LabelFormat = "standard",
 ) -> str | None:
-    _, label = await identifier_label(session, actor, public_id)
+    _, label = await identifier_label(session, actor, public_id, label_format)
     return await printer.preview(label)
 
 
@@ -61,7 +68,8 @@ async def print_identifier_label(
     public_id: str,
     operation_id: UUID,
     printer: LabelPrinter,
+    label_format: LabelFormat = "standard",
 ) -> LabelPrintResult:
-    workspace_id, label = await identifier_label(session, actor, public_id)
+    workspace_id, label = await identifier_label(session, actor, public_id, label_format)
     operation_key = sha256(f"{workspace_id}:{actor.user_id}:{operation_id}".encode())
     return await printer.submit(operation_key.hexdigest(), label)

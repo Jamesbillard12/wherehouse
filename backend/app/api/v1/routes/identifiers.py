@@ -20,6 +20,7 @@ from app.application.identifiers.capabilities import (
     revoke_identifier,
 )
 from app.application.printing.labels import (
+    LabelFormat,
     LabelPrintResult,
     preview_identifier_label,
     print_identifier_label,
@@ -36,6 +37,7 @@ router = APIRouter()
 
 class LabelPrintRequest(BaseModel):
     operation_id: UUID
+    format: LabelFormat = "standard"
 
 
 def actor_for(principal, workspace_id: UUID | None = None) -> ActorContext:
@@ -103,12 +105,13 @@ async def print_preview(
     response: Response,
     principal: PrincipalDep,
     session: SessionDep,
+    format: LabelFormat = "standard",
 ) -> dict[str, str | None]:
     await require_workspace_access(workspace_id, principal, session)
     printer = ApplianceLabelPrinter(get_settings().label_print_socket)
     try:
         png = await preview_identifier_label(
-            session, actor_for(principal, workspace_id), public_id, printer
+            session, actor_for(principal, workspace_id), public_id, printer, format
         )
     except (IdentifierAccessDenied, IdentifierNotFound, InvalidIdentifierTransition) as error:
         raise map_identifier_error(error) from error
@@ -128,7 +131,9 @@ async def print_label(
     actor = actor_for(principal, workspace_id)
     printer = ApplianceLabelPrinter(get_settings().label_print_socket)
     try:
-        return await print_identifier_label(session, actor, public_id, payload.operation_id, printer)
+        return await print_identifier_label(
+            session, actor, public_id, payload.operation_id, printer, payload.format
+        )
     except (IdentifierAccessDenied, IdentifierNotFound, InvalidIdentifierTransition) as error:
         raise map_identifier_error(error) from error
 

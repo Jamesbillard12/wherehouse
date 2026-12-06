@@ -1,5 +1,5 @@
 import { apiRequest } from '../client'
-import type { IdentifierMedium, IdentifierResolution, IdentifierTargetType, LabelPrintResult, PhysicalIdentifier } from '../types'
+import type { IdentifierMedium, IdentifierResolution, IdentifierTargetType, LabelFormat, LabelPrintResult, PhysicalIdentifier } from '../types'
 
 export function createIdentifier(token: string, targetType: IdentifierTargetType, targetId: string, medium: IdentifierMedium): Promise<PhysicalIdentifier> {
   return apiRequest('/identifiers', { method: 'POST', token, body: { target_type: targetType, target_id: targetId, medium } })
@@ -14,18 +14,20 @@ export function activateIdentifier(token: string, identifierId: string): Promise
 }
 
 export function previewIdentifierLabel(
-  token: string, workspaceId: string, publicId: string,
+  token: string, workspaceId: string, publicId: string, format: LabelFormat = 'standard',
+  signal?: AbortSignal,
 ): Promise<{ png: string | null }> {
-  return apiRequest(`/workspaces/${encodeURIComponent(workspaceId)}/identifiers/${encodeURIComponent(publicId)}/print-preview`, { token })
+  return apiRequest(`/workspaces/${encodeURIComponent(workspaceId)}/identifiers/${encodeURIComponent(publicId)}/print-preview?format=${format}`, { token, signal })
 }
 
 export function printIdentifierLabel(
   token: string, workspaceId: string, publicId: string, operationId: string,
+  format: LabelFormat = 'standard',
 ): Promise<LabelPrintResult> {
   return apiRequest(`/workspaces/${encodeURIComponent(workspaceId)}/identifiers/${encodeURIComponent(publicId)}/print`, {
     method: 'POST',
     token,
-    body: { operation_id: operationId },
+    body: { operation_id: operationId, format },
   })
 }
 

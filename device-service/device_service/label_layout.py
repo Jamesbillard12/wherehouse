@@ -7,6 +7,7 @@ from math import isfinite
 from pathlib import Path
 
 POINTS_PER_MM = 72 / 25.4
+COMPACT_QR_SIZE = 18 * POINTS_PER_MM
 
 
 @dataclass(frozen=True)
@@ -14,6 +15,7 @@ class Label:
     payload: str
     name: str = ""
     code: str = ""
+    compact: bool = False
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,13 @@ def label_drawing(label: Label, media: LabelMedia):
     width, height = media.printable_width, media.printable_height
     size = min(width, height)
     fonts = label_fonts()
-    lines = [(value, font) for value, font in zip((label.name, label.code), fonts) if value]
+    lines = (
+        []
+        if label.compact
+        else [(value, font) for value, font in zip((label.name, label.code), fonts) if value]
+    )
+    if label.compact:
+        size = min(size, COMPACT_QR_SIZE)
     if not lines:
         qr_x = media.left + (width - size) / 2
         qr_y = media.bottom + (height - size) / 2

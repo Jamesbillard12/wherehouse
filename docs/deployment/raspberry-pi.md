@@ -92,6 +92,10 @@ wide labels, the text sits beside the QR code. On taller labels, it sits below. 
 be shortened to fit. When the printer layout is unavailable, the dialog shows the QR code and
 indicates that the printer preview is unavailable.
 
+Choose **Compact QR only** for tools and other small surfaces. It prints the same identifier
+with a QR area up to 18 mm wide, including the quiet zone. The configured stock still determines
+the sticker dimensions. Use narrower stock or trim the excess when a smaller sticker is needed.
+
 Select **Print QR label**. A queued CUPS job confirms scheduler acceptance. Check the printed
 size and text, scan the QR code, and confirm cutter behavior on the printer. A network queue is
 probed directly before submission. If that queue is unreachable or missing, the dialog shows

@@ -50,6 +50,23 @@ async def test_printing_sends_canonical_qr_with_workspace_scoped_operation(monke
     assert printer.submit.await_count == 2
 
 
+async def test_compact_preview_and_print_send_the_same_identifier_without_text(monkeypatch):
+    workspace = uuid4()
+    actor = ActorContext(user_id=uuid4(), client="user_session", workspace_id=workspace)
+    identifier = SimpleNamespace(
+        workspace_id=workspace, public_id="idn_canonical", payload_version=1, medium=IdentifierMedium.QR
+    )
+    target = SimpleNamespace(name="Tool", code="TOOL-001")
+    monkeypatch.setattr(labels, "resolve_identifier", AsyncMock(return_value=(identifier, target)))
+    printer = AsyncMock()
+
+    await labels.preview_identifier_label(None, actor, "idn_canonical", printer, "compact")
+    await labels.print_identifier_label(None, actor, "idn_canonical", uuid4(), printer, "compact")
+    compact = labels.LabelContent("wherehouse://identify/v1/idn_canonical", "", "", "compact")
+    printer.preview.assert_awaited_once_with(compact)
+    assert printer.submit.await_args.args[1] == compact
+
+
 async def test_paired_device_cannot_print_in_another_workspace(monkeypatch):
     app = FastAPI()
     app.include_router(identifiers.router, prefix="/api/v1")
@@ -80,13 +97,19 @@ async def test_paired_device_cannot_print_in_another_workspace(monkeypatch):
         assert response.json()["status"] == "offline"
         assert response.json()["devices"] == ["Brother QL-820NWB"]
         assert print_label.await_args.args[1].workspace_id == workspace
+        assert print_label.await_args.args[-1] == "standard"
+        assert (await client.post(path, json={**body, "format": "compact"})).status_code == 200
+        assert print_label.await_args.args[-1] == "compact"
+        assert (await client.post(path, json={**body, "format": "other"})).status_code == 422
 
         foreign_preview = f"/api/v1/workspaces/{uuid4()}/identifiers/idn_canonical/print-preview"
         assert (await client.get(foreign_preview)).status_code == 403
         preview_label.assert_not_awaited()
         own_preview = f"/api/v1/workspaces/{workspace}/identifiers/idn_canonical/print-preview"
-        response = await client.get(own_preview)
+        response = await client.get(own_preview, params={"format": "compact"})
         assert response.status_code == 200
         assert response.json() == {"png": "png"}
         assert response.headers["cache-control"] == "no-store"
         assert preview_label.await_args.args[1].workspace_id == workspace
+        assert preview_label.await_args.args[-1] == "compact"
+        assert (await client.get(own_preview, params={"format": "other"})).status_code == 422

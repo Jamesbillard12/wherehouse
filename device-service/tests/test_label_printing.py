@@ -87,6 +87,9 @@ def test_retries_never_submit_twice(monkeypatch, tmp_path):
     assert asyncio.run(
         label_printing.print_labels(OPERATION_ID, (Label(PAYLOAD[:-1] + "b"),), ledger)
     ) == {"status": "conflict"}
+    assert asyncio.run(
+        label_printing.print_labels(OPERATION_ID, (Label(PAYLOAD, compact=True),), ledger)
+    ) == {"status": "conflict"}
     run.assert_awaited_once()
     assert run.await_args.args[:7] == (
         "lp",
