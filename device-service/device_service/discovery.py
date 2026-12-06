@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Protocol
@@ -24,6 +24,41 @@ class DiscoveredDevice:
 
 class DiscoveryProvider(Protocol):
     async def discover(self) -> Sequence[DiscoveredDevice]: ...
+
+
+class DiscoveryUnavailable(Exception):
+    pass
+
+
+class ClientDisconnected(Exception):
+    pass
+
+
+async def until_disconnect[T, D](
+    operation: Coroutine[None, None, T], disconnected: Coroutine[None, None, D]
+) -> T:
+    discovery = asyncio.create_task(operation)
+    disconnect = asyncio.create_task(disconnected)
+    try:
+        done, _ = await asyncio.wait((discovery, disconnect), return_when=asyncio.FIRST_COMPLETED)
+        if discovery in done:
+            return discovery.result()
+        disconnect.result()
+        raise ClientDisconnected
+    finally:
+        discovery.cancel()
+        disconnect.cancel()
+        await asyncio.gather(discovery, disconnect, return_exceptions=True)
+
+
+def device_payload(device: DiscoveredDevice) -> dict:
+    return {
+        "id": device.id,
+        "name": device.name,
+        "connectionType": device.connection_type.name,
+        "manufacturer": device.manufacturer,
+        "model": device.model,
+    }
 
 
 class FakeDiscoveryProvider:

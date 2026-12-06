@@ -1,6 +1,8 @@
 services:
   device-service:
     build: .
+    environment:
+      WHEREHOUSE_DISCOVERY_PROVIDER: ${WHEREHOUSE_DISCOVERY_PROVIDER:-fake}
     ports:
       - "127.0.0.1:5185:5185"
     healthcheck:

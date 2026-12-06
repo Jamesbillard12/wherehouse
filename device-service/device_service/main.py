@@ -1,6 +1,5 @@
-import asyncio
+import os
 import re
-from collections.abc import Sequence
 
 from fastapi import FastAPI, Request, Response
 from fastapi.routing import APIRoute
@@ -9,7 +8,16 @@ from starlette.responses import JSONResponse
 from starlette.routing import Match
 from starlette.types import Scope
 
-from .discovery import ConnectionType, DiscoveredDevice, DiscoveryProvider, FakeDiscoveryProvider
+from .cups import CupsDiscoveryProvider
+from .discovery import (
+    ClientDisconnected,
+    ConnectionType,
+    DiscoveryProvider,
+    DiscoveryUnavailable,
+    FakeDiscoveryProvider,
+    device_payload,
+    until_disconnect,
+)
 
 
 class DeviceJSONResponse(JSONResponse):
@@ -39,27 +47,9 @@ def parse_connection_type(value: str) -> int:
     return result
 
 
-class ClientDisconnected(Exception):
-    pass
-
-
 async def wait_for_disconnect(request: Request) -> None:
     while (await request.receive())["type"] != "http.disconnect":
         pass
-
-
-async def discover(request: Request, provider: DiscoveryProvider) -> Sequence[DiscoveredDevice]:
-    discovery = asyncio.create_task(provider.discover())
-    disconnect = asyncio.create_task(wait_for_disconnect(request))
-    try:
-        done, _ = await asyncio.wait((discovery, disconnect), return_when=asyncio.FIRST_COMPLETED)
-        if discovery in done:
-            return discovery.result()
-        raise ClientDisconnected
-    finally:
-        discovery.cancel()
-        disconnect.cancel()
-        await asyncio.gather(discovery, disconnect, return_exceptions=True)
 
 
 def create_app(provider: DiscoveryProvider | None = None) -> FastAPI:
@@ -96,18 +86,16 @@ def create_app(provider: DiscoveryProvider | None = None) -> FastAPI:
             return Response(status_code=400)
 
         try:
-            discovered = await discover(request, provider)
+            discovered = await until_disconnect(provider.discover(), wait_for_disconnect(request))
         except ClientDisconnected:
             return Response(status_code=499)
+        except DiscoveryUnavailable:
+            return Response(status_code=503)
+        except TimeoutError:
+            return Response(status_code=504)
 
         return [
-            {
-                "id": device.id,
-                "name": device.name,
-                "connectionType": device.connection_type.name,
-                "manufacturer": device.manufacturer,
-                "model": device.model,
-            }
+            device_payload(device)
             for device in sorted(discovered, key=lambda device: device.name)
             if connection_type is None or device.connection_type == connection_type
         ]
@@ -115,4 +103,13 @@ def create_app(provider: DiscoveryProvider | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+def configured_provider() -> DiscoveryProvider:
+    mode = os.environ.get("WHEREHOUSE_DISCOVERY_PROVIDER", "fake")
+    if mode == "cups":
+        return CupsDiscoveryProvider()
+    if mode == "fake":
+        return FakeDiscoveryProvider()
+    raise ValueError("WHEREHOUSE_DISCOVERY_PROVIDER must be fake or cups")
+
+
+app = create_app(configured_provider())

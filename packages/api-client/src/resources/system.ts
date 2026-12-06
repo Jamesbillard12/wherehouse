@@ -1,8 +1,12 @@
 import { apiRequest } from '../client'
-import type { ApplianceStorageStatus, ApplianceUpdateStatus, AutomaticUpdatePolicy, RemoteAdministrationStatus, SystemStatus } from '../types'
+import type { ApplianceStorageStatus, ApplianceUpdateStatus, AutomaticUpdatePolicy, PrinterDiscovery, RemoteAdministrationStatus, SystemStatus } from '../types'
 
 export function getSystemStatus(baseUrl?: string): Promise<SystemStatus> {
   return apiRequest('/system/status', { baseUrl })
+}
+
+export function discoverPrinters(token: string, baseUrl?: string) {
+  return apiRequest<PrinterDiscovery>('/system/printers/discovery', { baseUrl, token })
 }
 
 export function getUpdateStatus(token: string, baseUrl?: string) {

@@ -37,6 +37,47 @@ Settings → System can check and install; the host operation continues while we
 
 See [Application OTA operations](application-ota.md) for building, publishing, recovery, and validation.
 
+## Printer discovery
+
+Pi images install CUPS with USB and DNS-SD backends. CUPS runs on the host, keeps its package
+defaults for local listeners, and receives USB and mDNS events there. The API uses the root-only
+`/run/wherehouse/printers.sock` in its existing runtime mount. The socket accepts no commands or
+arguments. Its systemd service runs as `wherehouse-printers`, which can enumerate devices through
+the CUPS Unix socket without printer-administration privileges. The API container receives no CUPS
+socket or USB devices. Discovery failure does not affect application or standalone process health.
+
+With an owner bearer credential, call `GET /api/v1/system/printers/discovery`. A successful
+response contains `devices`, an array with the same fields as the standalone `/devices` response.
+An empty array means the scan completed with no devices. HTTP 503 means discovery is unavailable,
+and HTTP 504 means it timed out. Credentials paired to a workspace must have owner membership in that
+workspace.
+
+The scan uses [`lpinfo -l -v`](https://openprinting.github.io/cups/doc/man-lpinfo.html) to enumerate
+available hardware reported by the CUPS backends. [`lpstat -v`](https://openprinting.github.io/cups/doc/man-lpstat.html)
+lists configured queues and their device assignments. A queue can remain after the printer is
+disconnected, and discovery does not probe print readiness. Network results depend on the printer
+advertising its service and on multicast DNS reaching the Pi. An abrupt disconnect may remain
+visible until its announcement expires.
+
+CUPS stores queue records and local configuration under `/etc/cups` on the appliance root
+filesystem. Reboot reuses that filesystem. Signed application OTA replaces application images and
+can replace the updater executable. It leaves the CUPS packages, host discovery code, and
+`/etc/cups` in place. Upgrading an older image through application OTA alone cannot enable
+discovery. Reflashing replaces the root filesystem, and WhereHouse inventory backups do not
+include CUPS configuration.
+
+### Physical validation
+
+Run each check on a Pi 4 and Pi 5 with a discovery-capable image. Record the image version, the
+application version, and the observed discovery IDs for each board.
+
+| Check | Expected observation | Pi 4 | Pi 5 |
+| --- | --- | --- | --- |
+| QL-800 USB unplug and reconnect | Discover the QL-800 as `Usb`, unplug it and confirm it disappears on a fresh scan, then reconnect and confirm the same ID returns. | Pending | Pending |
+| QL-820NWB network offline and back online | Discover it as `Network` from the same LAN with AirPrint enabled. Disconnect or power it off, wait for the mDNS announcement to expire, and confirm it disappears. Restore connectivity and confirm the same ID returns with the same advertisement. | Pending | Pending |
+| Reboot | Record locally configured queue names and device assignments with `lpstat -v`. Reboot with both printers connected, then verify queue assignments and discovery IDs. | Pending | Pending |
+| Signed application OTA | Record queue assignments and the checksums of `/etc/cups/cupsd.conf` and `/etc/cups/printers.conf` with a test queue configured. Install a signed application release, then verify the application version, matching checksums and queue assignments, and discovery of both printers. | Pending | Pending |
+
 ## SSH and Remote Administration
 
 Public images default to SSH disabled and contain no developer credentials or universal password.

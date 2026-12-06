@@ -26,3 +26,19 @@ jobs:
           trap 'docker compose down' EXIT
           docker compose up --build --wait --wait-timeout 60
           WHEREHOUSE_DEVICE_TEST_URL=http://127.0.0.1:5185 uv run --locked pytest tests/test_contract.py
+          WHEREHOUSE_DISCOVERY_PROVIDER=cups docker compose up --wait --wait-timeout 60
+          docker compose exec -T device-service /app/.venv/bin/python - <<'PY'
+          import platform
+          import shutil
+          import urllib.error
+          import urllib.request
+
+          assert platform.machine() == "aarch64"
+          assert shutil.which("lpinfo")
+          try:
+              urllib.request.urlopen("http://127.0.0.1:5185/devices", timeout=15)
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 503
+          else:
+              raise AssertionError("Discovery should report unavailable without a CUPS scheduler")
+          PY
