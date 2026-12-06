@@ -1,0 +1,19 @@
+[project]
+name = "wherehouse-device-service"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.116",
+    "uvicorn>=0.35",
+]
+
+[dependency-groups]
+dev = ["httpx>=0.28", "pytest>=8.4", "ruff>=0.12"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

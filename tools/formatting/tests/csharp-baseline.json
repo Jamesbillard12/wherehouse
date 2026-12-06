@@ -1,0 +1,37 @@
+[
+  {
+    "name": "declaration, nested arguments, and anonymous object",
+    "input": "class C<T> { int Add(int a, int b) { return a+b; } void Run() { var data=new { A=Call(1,Nested(2,3)), B=2 }; } }",
+    "output": "class C<T>\n{\n    int Add(\n        int a,\n        int b\n    )\n    {\n        return a + b;\n    }\n    void Run()\n    {\n        var data = new\n        {\n            A = Call(\n                1,\n                Nested(\n                    2,\n                    3\n                )\n            ),\n            B = 2\n        };\n    }\n}\n"
+  },
+  {
+    "name": "async lambda passed as an argument",
+    "input": "app.MapGet(\"/devices\", async (int a, int b) => { return await Call(a,b); });",
+    "output": "app.MapGet(\n    \"/devices\",\n    async (\n        int a,\n        int b\n    ) =>\n    {\n        return await Call(\n            a,\n            b\n        );\n    }\n);\n"
+  },
+  {
+    "name": "argument comment and unchanged string contents",
+    "input": "class C { void Run() { Call(1, // argument comment\n\"comma, }\"); } }",
+    "output": "class C\n{\n    void Run()\n    {\n        Call(\n            1, // argument comment\n            \"comma, }\"\n        );\n    }\n}\n"
+  },
+  {
+    "name": "single parameter lambda and interpolation",
+    "input": "class C { void Run() { var f = x => Call(x); var s = $\"value: {Call(1,2)}\"; } }",
+    "output": "class C\n{\n    void Run()\n    {\n        var f = (\n            x\n        ) => Call(\n            x\n        );\n        var s = $\"value: {Call(\n            1,\n            2\n        )}\";\n    }\n}\n"
+  },
+  {
+    "name": "inactive directive region",
+    "input": "#if DEBUG\nCall(1,2);\n#else\nCall(3,4);\n#endif\n",
+    "output": "#if DEBUG\nCall(1,2);\n#else\nCall(\n    3,\n    4\n);\n#endif\n"
+  },
+  {
+    "name": "raw string",
+    "input": "var value = Call(\"\"\"literal, stays { intact }\"\"\",2);",
+    "output": "var value = Call(\n    \"\"\"literal, stays { intact }\"\"\",\n    2\n);\n"
+  },
+  {
+    "name": "incomplete source",
+    "input": "class C { void F(",
+    "error": "C# contains syntax errors; formatting was not applied."
+  }
+]

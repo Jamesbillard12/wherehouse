@@ -28,6 +28,13 @@ The core rule is: **clients talk to a versioned API and do not care where that A
 - Object storage: local filesystem or S3-compatible provider
 - API contract: OpenAPI-generated TypeScript client
 
+## Device discovery prototype
+
+The [standalone Python discovery service](../../device-service/README.md) preserves the
+legacy device discovery API and simulated printer provider. It runs independently of the
+main application and its paired-device API. The discovery prototype has its own optional
+Compose configuration and does not run in the default application or appliance stack.
+
 ## Deployment modes
 
 ### Self-hosted
