@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.api.dependencies import PrincipalDep, SessionDep, require_workspace_access
@@ -18,12 +19,19 @@ from app.application.identifiers.capabilities import (
     resolve_identifier,
     revoke_identifier,
 )
+from app.application.printing.labels import LabelPrintResult, print_identifier_label
+from app.core.config import get_settings
+from app.infrastructure.label_printer import ApplianceLabelPrinter
 from app.models import Container, Item, PhysicalIdentifier
 from app.models.core import IdentifierStatus
 from app.schemas.core import IdentifierCreate, IdentifierRead, IdentifierResolution
 from app.services.realtime import realtime_hub
 
 router = APIRouter()
+
+
+class LabelPrintRequest(BaseModel):
+    operation_id: UUID
 
 
 def actor_for(principal) -> ActorContext:
@@ -82,6 +90,28 @@ async def resolve(public_id: str, principal: PrincipalDep, session: SessionDep):
         details={"area_id": str(target.area_id)} if isinstance(target, Container) else None,
     )
     return {"identifier": identifier_read(identifier), "item": target if isinstance(target, Item) else None, "container": target if isinstance(target, Container) else None}
+
+
+@router.post("/workspaces/{workspace_id}/identifiers/{public_id}/print")
+async def print_label(
+    workspace_id: UUID,
+    public_id: str,
+    payload: LabelPrintRequest,
+    principal: PrincipalDep,
+    session: SessionDep,
+) -> LabelPrintResult:
+    await require_workspace_access(workspace_id, principal, session)
+    actor = ActorContext(
+        user_id=principal.user.id,
+        client=principal.method,
+        device_id=principal.device_id,
+        workspace_id=workspace_id,
+    )
+    printer = ApplianceLabelPrinter(get_settings().label_print_socket)
+    try:
+        return await print_identifier_label(session, actor, public_id, payload.operation_id, printer)
+    except (IdentifierAccessDenied, IdentifierNotFound, InvalidIdentifierTransition) as error:
+        raise map_identifier_error(error) from error
 
 
 @router.get("/workspaces/{workspace_id}/identifiers", response_model=list[IdentifierRead])

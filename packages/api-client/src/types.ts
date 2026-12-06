@@ -82,6 +82,13 @@ export type PrinterDiscovery = {
   }[]
 }
 
+export type LabelPrintResult = {
+  status: 'queued' | 'offline' | 'not_configured' | 'unavailable' | 'uncertain' | 'conflict'
+  job_id: string | null
+  devices: string[]
+  discovery_available: boolean
+}
+
 export type SystemStatus = {
   ready: boolean
   initialized: boolean

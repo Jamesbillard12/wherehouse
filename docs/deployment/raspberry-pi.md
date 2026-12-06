@@ -66,6 +66,35 @@ can replace the updater executable. It leaves the CUPS packages, host discovery 
 discovery. Reflashing replaces the root filesystem, and WhereHouse inventory backups do not
 include CUPS configuration.
 
+### Direct QR label printing
+
+Use a Pi image that includes the label print service. Application OTA can ship the button and API
+changes. Installing the print socket, PDF renderer, and IPP readiness tools requires the
+corresponding appliance image.
+
+Connect the QL-820NWB to the Pi's LAN and enable AirPrint on the printer. The Pi can use Ethernet
+or Wi-Fi. From the Pi console or an existing owner-admin session, find the Brother's IPP endpoint
+with `ippfind --print`. Create a CUPS queue named `wherehouse-labels` with the advertised
+`ipp://` or `ipps://` URI. The label queue is separate from your system default printer.
+
+```sh
+sudo lpadmin -p wherehouse-labels -E -v '<BROTHER_IPP_URI>' -m everywhere -o printer-error-policy=abort-job
+lpoptions -p wherehouse-labels -l
+# Replace LABEL_MEDIA with the queue's option for the loaded roll.
+sudo lpadmin -p wherehouse-labels -o media-default=LABEL_MEDIA
+```
+
+Use a roll whose printable area fits a 22 mm square. From an item or container, open **Print QR**
+and select **Print QR label**. The Pi produces one QR-only PDF and returns the CUPS job ID. A queued
+job confirms scheduler acceptance. Check the physical label and scan it to validate output. The
+Pi checks the configured IPP endpoint before queueing. If the printer is unreachable or the queue
+is missing, the dialog reports whether discovery can see the Brother on the network.
+
+Repeat the web workflow with the printer powered off. Confirm discovery feedback and that no job
+was queued. Power it back on, retry from the same dialog, and confirm one label prints with no
+browser print dialog. Check the printer and label dimensions on physical hardware before relying
+on this path.
+
 ### Physical validation
 
 Run each check on a Pi 4 and Pi 5 with a discovery-capable image. Record the image version, the

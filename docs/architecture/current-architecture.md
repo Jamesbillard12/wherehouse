@@ -42,6 +42,12 @@ scan through the restricted Unix socket. The host adapter runs under a dedicated
 policy grants the device-enumeration operation. See [Pi printer discovery](../deployment/raspberry-pi.md#printer-discovery)
 for API semantics, configuration persistence, and hardware validation.
 
+App QR printing resolves the active identifier within the caller's workspace and sends its
+canonical payload to a separate appliance socket. The host renders a QR-only PDF and submits one
+copy to the configured Brother IPP queue after checking its readiness. A persistent host submission
+record prevents duplicate labels when the client retries the same operation. Successful submission
+reports the CUPS job ID. If the queue is unavailable, the host scans for the Brother printer.
+
 ## Deployment modes
 
 ### Self-hosted

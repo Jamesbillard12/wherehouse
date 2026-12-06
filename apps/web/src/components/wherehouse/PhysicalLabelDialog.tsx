@@ -1,4 +1,6 @@
+import type { LabelPrintResult } from '@wherehouse/api-client'
 import { Printer } from 'lucide-react'
+import { useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -10,74 +12,96 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { StatusMessage } from '@/components/wherehouse/StateDisplay'
 
-function printPhysicalLabel({ code, name, qrCode }: { code: string; name: string; qrCode: string }) {
-  const frame = document.createElement('iframe')
-  frame.setAttribute('aria-hidden', 'true')
-  frame.style.position = 'fixed'
-  frame.style.width = '0'
-  frame.style.height = '0'
-  frame.style.border = '0'
-  frame.style.opacity = '0'
-  document.body.append(frame)
-
-  const printDocument = frame.contentDocument
-  const printWindow = frame.contentWindow
-  if (!printDocument || !printWindow) {
-    frame.remove()
-    return
+function PrintFeedback({ result }: { result: LabelPrintResult }) {
+  switch (result.status) {
+    case 'queued':
+      return <StatusMessage tone="success">Label queued on the Pi. CUPS job {result.job_id}.</StatusMessage>
+    case 'conflict':
+      return <StatusMessage tone="error">This print request refers to a different QR code. Reopen the label to try again.</StatusMessage>
+    case 'uncertain':
+      return <StatusMessage tone="warning">The Pi could not confirm submission. Retrying this request will check for the same job before sending a label.</StatusMessage>
+    case 'unavailable':
+    case 'offline':
+    case 'not_configured': {
+      const message = {
+        unavailable: 'The Pi print service is unavailable.',
+        offline: 'The configured label printer is offline or unavailable.',
+        not_configured: 'Set up the wherehouse-labels CUPS queue on the Pi.',
+      }[result.status]
+      return (
+        <StatusMessage tone="warning">
+          <p>{message}</p>
+          {result.devices.length > 0 ? <p>Seen on the network: {result.devices.join(', ')}.</p> : (
+            result.discovery_available
+              ? <p>The Pi found no Brother QL-820NWB. Check its power and network connection.</p>
+              : <p>The Pi could not complete printer discovery.</p>
+          )}
+        </StatusMessage>
+      )
+    }
   }
-
-  printDocument.title = `${name} QR label`
-  const style = printDocument.createElement('style')
-  style.textContent = `
-    @page { margin: 0.5in; }
-    html, body { margin: 0; padding: 0; }
-    body { color: #101828; font-family: Arial, sans-serif; print-color-adjust: exact; }
-    .label { width: 3in; display: grid; justify-items: center; box-sizing: border-box; border: 2px solid #101828; padding: 0.15in; text-align: center; break-inside: avoid; }
-    img { width: 2in; height: 2in; display: block; }
-    strong { max-width: 100%; margin-top: 0.08in; overflow-wrap: anywhere; font-size: 18pt; line-height: 1.15; }
-    span { max-width: 100%; margin-top: 0.05in; overflow-wrap: anywhere; color: #344054; font: 800 13pt/1 monospace; letter-spacing: 0.08em; }
-  `
-  printDocument.head.append(style)
-
-  const label = printDocument.createElement('div')
-  label.className = 'label'
-  const image = printDocument.createElement('img')
-  image.alt = `QR code for ${code}`
-  const itemName = printDocument.createElement('strong')
-  itemName.textContent = name
-  const itemCode = printDocument.createElement('span')
-  itemCode.textContent = code
-  label.append(image, itemName, itemCode)
-  printDocument.body.append(label)
-
-  image.addEventListener('load', () => {
-    const cleanup = () => frame.remove()
-    printWindow.addEventListener('afterprint', cleanup, { once: true })
-    printWindow.focus()
-    printWindow.print()
-    window.setTimeout(cleanup, 60_000)
-  }, { once: true })
-  image.src = qrCode
 }
 
-export function PhysicalLabelDialog({ code, error, name, onClose, qrCode }: { code: string; error?: string; name: string; onClose: () => void; qrCode: string }) {
+export function PhysicalLabelDialog({ code, error, name, onClose, onPrint, qrCode }: {
+  code: string
+  error?: string
+  name: string
+  onClose: () => void
+  onPrint: () => Promise<LabelPrintResult>
+  qrCode: string
+}) {
+  const busy = useRef(false)
+  const [pending, setPending] = useState(false)
+  const [result, setResult] = useState<LabelPrintResult>()
+  const [printError, setPrintError] = useState('')
+  const queued = result?.status === 'queued'
+
+  async function submit() {
+    if (busy.current || queued) return
+    busy.current = true
+    setPending(true)
+    setPrintError('')
+    setResult(undefined)
+    try {
+      setResult(await onPrint())
+    } catch (reason) {
+      setPrintError(reason instanceof Error ? reason.message : 'Printing could not be confirmed.')
+    } finally {
+      busy.current = false
+      setPending(false)
+    }
+  }
+
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent className="item-label-dialog gap-0 p-0 sm:max-w-[430px]">
+    <Dialog open onOpenChange={(open) => { if (!open && !busy.current) onClose() }}>
+      <DialogContent className="item-label-dialog gap-0 p-0 sm:max-w-[430px]" showCloseButton={!pending}>
         <DialogHeader className="label-dialog-heading">
           <DialogTitle>Print QR label</DialogTitle>
-          <DialogDescription>Print and attach this label to {name}.</DialogDescription>
+          <DialogDescription>Send one QR label for {name} to the printer on your Pi.</DialogDescription>
         </DialogHeader>
         <div className="item-label-print">
           {qrCode ? <img alt={`QR code for ${code}`} src={qrCode} /> : error ? <p className="form-error" role="alert">{error}</p> : <div aria-label="Generating QR code" className="label-qr-loading" role="status" />}
           <strong>{name}</strong>
           <span>{code}</span>
         </div>
+        {result || printError ? (
+          <div className="px-4 pb-3">
+            {result && <PrintFeedback result={result} />}
+            {printError && <StatusMessage tone="error">{printError}</StatusMessage>}
+          </div>
+        ) : null}
         <DialogFooter className="label-actions">
-          <DialogClose render={<Button size="lg" type="button" variant="outline" />}>Cancel</DialogClose>
-          <Button disabled={!qrCode} onClick={() => printPhysicalLabel({ code, name, qrCode })} size="lg"><Printer aria-hidden="true" /> Print QR label</Button>
+          <DialogClose disabled={pending} render={<Button size="lg" type="button" variant="outline" />}>
+            {queued ? 'Done' : 'Close'}
+          </DialogClose>
+          {!queued && (
+            <Button disabled={!qrCode || result?.status === 'conflict'} onClick={() => void submit()} pending={pending} size="lg">
+              {!pending && <Printer aria-hidden="true" />}
+              {pending ? 'Checking printer…' : 'Print QR label'}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
