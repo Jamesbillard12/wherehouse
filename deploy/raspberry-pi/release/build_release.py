@@ -69,8 +69,9 @@ def main() -> None:
     release_dir = output / version
     release_dir.mkdir(parents=True, exist_ok=False)
     api_image, web_image = f"wherehouse-api:{version}", f"wherehouse-web:{version}"
-    run(["docker", "build", "--platform", "linux/arm64", "--build-arg", f"WHEREHOUSE_VERSION={version}", "-t", api_image,
-         "-f", "backend/Dockerfile", "backend"], repository)
+    run(["docker", "build", "--platform", "linux/arm64", "--build-arg", f"WHEREHOUSE_VERSION={version}",
+         "--build-arg", f"WHEREHOUSE_DROPBOX_APP_KEY={os.environ.get('WHEREHOUSE_DROPBOX_APP_KEY', '')}",
+         "-t", api_image, "-f", "backend/Dockerfile", "backend"], repository)
     run(["docker", "build", "--platform", "linux/arm64", "--build-arg", f"WHEREHOUSE_VERSION={version}", "-t", web_image,
          "-f", "deploy/docker/Dockerfile.web", "."], repository)
     runtime = release_dir / f"wherehouse-runtime-{version}.tar"

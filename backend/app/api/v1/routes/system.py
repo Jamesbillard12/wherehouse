@@ -104,6 +104,12 @@ class PrepareStorageRequest(BaseModel):
     confirmation: str = Field(max_length=64)
 
 
+class SetupStorageRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=128)
+    filesystem_uuid: str | None = Field(default=None, min_length=4, max_length=64)
+    confirmation: str = Field(default="", max_length=64)
+
+
 class MigrateStorageRequest(BaseModel):
     filesystem_uuid: str = Field(min_length=4, max_length=64)
 
@@ -159,6 +165,16 @@ async def set_update_policy(body: UpdatePolicyRequest, principal: PrincipalDep, 
 @router.get("/system/storage")
 async def storage_status(principal: PrincipalDep) -> dict:
     return await appliance_request("storage.status")
+
+
+@router.post("/system/storage/setup", status_code=202)
+async def setup_storage(body: SetupStorageRequest, principal: PrincipalDep, session: SessionDep) -> dict:
+    await require_appliance_owner(principal, session)
+    await appliance_request("storage.setup", {
+        "deviceId": body.device_id, "filesystemUuid": body.filesystem_uuid,
+        "confirmation": body.confirmation,
+    })
+    return {"accepted": True}
 
 
 @router.post("/system/storage/prepare")

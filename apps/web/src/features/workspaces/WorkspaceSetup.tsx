@@ -1,9 +1,10 @@
-import { enableNetworkStorage, getStorageStatus, migrateStorage, prepareStorage, type ApplianceStorageStatus, type MeResponse, type SystemStatus } from '@wherehouse/api-client'
+import { enableNetworkStorage, type MeResponse, type SystemStatus } from '@wherehouse/api-client'
 import { type FormEvent, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
+import { ExternalDriveSetup, useExternalDriveSetup } from '../storage/ExternalDriveSetup'
 import { message } from '../../shared/utils/errors'
 
 export function WorkspaceSetup({
@@ -21,24 +22,17 @@ export function WorkspaceSetup({
 }) {
   const storageSupported = Boolean(system?.capabilities?.storageManagement)
   const [step, setStep] = useState<'storage' | 'nas' | 'nas-credentials' | 'household'>(storageSupported ? 'storage' : 'household')
-  const [storage, setStorage] = useState<ApplianceStorageStatus | null>(null)
+  const setup = useExternalDriveSetup(token, storageSupported && step === 'storage')
+  const storage = setup.status
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [driveConfirmation, setDriveConfirmation] = useState('')
-  useEffect(() => { if (storageSupported) void getStorageStatus(token).then((value) => {
-    setStorage(value)
-    if (value.primary === 'external') setStep(value.nas.enabled ? 'household' : 'nas')
-  }).catch((reason) => setError(message(reason))) }, [storageSupported, token])
 
-  async function useDrive(deviceId: string) {
-    setBusy(true); setError(null)
-    try {
-      const prepared = await prepareStorage(token, deviceId, driveConfirmation)
-      if (!prepared.filesystemUuid) throw new Error('Prepared drive did not return a filesystem identity')
-      await migrateStorage(token, prepared.filesystemUuid)
-      setStorage(await getStorageStatus(token)); setStep('nas')
-    } catch (reason) { setError(message(reason)) } finally { setBusy(false) }
-  }
+  useEffect(() => {
+    if (step === 'storage' && storage?.primary === 'external'
+      && (storage.phase === 'healthy' || storage.phase === 'low_space')) {
+      setStep(storage.nas.enabled ? 'household' : 'nas')
+    }
+  }, [step, storage])
 
   async function enableNas(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const data = new FormData(form)
@@ -70,10 +64,8 @@ export function WorkspaceSetup({
         {step === 'storage' ? <>
           <span className="step-number">01</span><p className="eyebrow">Primary Storage</p><h1>Choose where your data lives.</h1>
           <p className="muted">Internal SD storage works for normal WhereHouse use. A USB HDD or SSD provides more space and is required for Network Storage.</p>
-          <Button onClick={() => { setStorage((current) => current ? { ...current, primary: 'internal' } : current); setStep('nas') }}>Use Internal SD</Button>
-          {storage?.devices.filter((drive) => drive.selectable).map((drive) => <div className="setup-readiness" key={drive.id}><strong>{drive.model ?? 'USB drive'} · {(drive.capacityBytes / 1_000_000_000).toFixed(0)} GB</strong><span>Preparing this drive will erase every file on it.</span><Button disabled={busy || driveConfirmation !== 'ERASE AND USE THIS DRIVE'} onClick={() => void useDrive(drive.id)}>Use This Drive</Button></div>)}
-          {storage?.devices.some((drive) => drive.selectable) ? <label>Type <strong>ERASE AND USE THIS DRIVE</strong> to confirm<Input autoComplete="off" onChange={(event) => setDriveConfirmation(event.target.value)} value={driveConfirmation} /></label> : <p>No supported external USB drive is attached.</p>}
-          {error ? <div className="alert">{error}</div> : null}
+          <Button disabled={setup.busy || !storage} onClick={() => setStep('nas')}>Use Internal SD</Button>
+          <ExternalDriveSetup setup={setup} canManage />
         </> : step === 'nas' ? <>
           <span className="step-number">02</span><p className="eyebrow">Network Storage</p><h1>Share ordinary files too?</h1>
           <p className="muted">Network Storage creates an authenticated Shared folder for Macs, PCs, phones, and other devices. WhereHouse application and database files remain private.</p>

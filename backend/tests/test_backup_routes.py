@@ -53,3 +53,43 @@ async def test_oauth_state_is_single_use(monkeypatch, tmp_path) -> None:
     with pytest.raises(Exception) as error:
         await backups.dropbox_callback(code="code", state="unknown")
     assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_manual_dropbox_connect_requires_initiating_owner_and_one_time_code(monkeypatch, tmp_path):
+    settings = Settings(
+        dropbox_app_key="app-key",
+        dropbox_redirect_uri=None,
+        dropbox_credential_file=str(tmp_path / "dropbox.json"),
+    )
+    monkeypatch.setattr(backups, "get_settings", lambda: settings)
+    authorization = await backups.connect_dropbox(principal(), OwnerSession())
+    query = parse_qs(urlparse(authorization["authorization_url"]).query)
+    assert authorization["mode"] == "code"
+    assert "redirect_uri" not in query
+    assert query["token_access_type"] == ["offline"]
+    assert query["code_challenge_method"] == ["S256"]
+    body = backups.DropboxCode(code=" one-time-code ", state=authorization["state"])
+
+    with pytest.raises(Exception) as wrong_owner:
+        await backups.complete_dropbox(
+            body, Principal(user=SimpleNamespace(id="another-id"), method="user_session"),
+            OwnerSession(),
+        )
+    assert wrong_owner.value.status_code == 400
+    with pytest.raises(Exception) as callback:
+        await backups.dropbox_callback(code=body.code, state=body.state)
+    assert callback.value.status_code == 400
+
+    def exchange(fields):
+        assert fields["code"] == "one-time-code"
+        assert len(fields["code_verifier"]) > 43
+        assert "redirect_uri" not in fields
+        return "refresh-secret"
+
+    monkeypatch.setattr(backups, "exchange_dropbox_code", exchange)
+    await backups.complete_dropbox(body, principal(), OwnerSession())
+    assert DropboxCredentialStore(settings.dropbox_credential_file).load() == "refresh-secret"
+    with pytest.raises(Exception) as replay:
+        await backups.complete_dropbox(body, principal(), OwnerSession())
+    assert replay.value.status_code == 400

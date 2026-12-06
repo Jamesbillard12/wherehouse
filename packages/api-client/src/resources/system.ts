@@ -39,6 +39,14 @@ export function getStorageStatus(token: string, baseUrl?: string) {
   return apiRequest<ApplianceStorageStatus>('/system/storage', { baseUrl, token })
 }
 
+export function setupExternalStorage(
+  token: string, deviceId: string, options: { confirmation: string } | { filesystem_uuid: string },
+) {
+  return apiRequest<{ accepted: boolean }>('/system/storage/setup', {
+    method: 'POST', token, body: { device_id: deviceId, ...options },
+  })
+}
+
 export function prepareStorage(token: string, deviceId: string, confirmation: string, baseUrl?: string) {
   return apiRequest<ApplianceStorageStatus>('/system/storage/prepare', { baseUrl, token, method: 'POST',
     body: { device_id: deviceId, expected_device_id: deviceId, confirmation } })

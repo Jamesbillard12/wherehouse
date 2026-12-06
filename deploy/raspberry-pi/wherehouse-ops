@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -406,7 +407,7 @@ def activate_updater(root: Path, release: str, manifest: dict) -> None:
 
 class LifecycleLock:
     def __init__(self, root: Path):
-        self.path = root / "config" / LOCK_NAME
+        self.path = (APPLIANCE_SOCKET.parent if root == DEFAULT_ROOT else root / "config") / LOCK_NAME
         self.handle = None
 
     def __enter__(self):
@@ -415,6 +416,7 @@ class LifecycleLock:
         try:
             fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
+            self.handle.close()
             raise RuntimeError("Another appliance lifecycle operation is already running") from exc
         return self
 
@@ -543,18 +545,24 @@ def _selected_disk(root: Path, device_id: str) -> dict:
     return matches[0]
 
 
-def prepare_storage(root: Path, device_id: str, expected_id: str, confirmation: str) -> dict:
+def prepare_storage(root: Path, device_id: str, expected_id: str, confirmation: str,
+                    *, locked: bool = False) -> dict:
     if confirmation != STORAGE_CONFIRMATION:
         raise RuntimeError(f"Drive preparation requires exact confirmation: {STORAGE_CONFIRMATION}")
-    with LifecycleLock(root):
+    with (nullcontext() if locked else LifecycleLock(root)):
         disk = _selected_disk(root, device_id)
         device_path = disk["devicePath"]
-        if disk["id"] != expected_id or device_path in _protected_devices():
-            raise RuntimeError("Disk identity changed; preparation was cancelled")
+        if disk["id"] != expected_id or device_path in _protected_devices() or disk["mountPoints"]:
+            raise RuntimeError("The selected drive changed or is mounted; preparation was cancelled")
         state = read_storage_state(root)
+        if state.get("primary") != "internal":
+            raise RuntimeError("External primary storage is already configured")
         state.update(phase="preparing", message="Preparing external storage")
         write_storage_state(root, state)
         subprocess.run(["wipefs", "--all", device_path], check=True)
+        unchanged = _selected_disk(root, device_id)
+        if unchanged["devicePath"] != device_path or unchanged["mountPoints"]:
+            raise RuntimeError("The selected drive changed during preparation")
         subprocess.run(["parted", "--script", device_path, "mklabel", "gpt", "mkpart", "primary", "ext4", "0%", "100%"], check=True)
         subprocess.run(["udevadm", "settle"], check=True)
         refreshed = _selected_disk(root, device_id)
@@ -579,20 +587,57 @@ def _mount_uuid(filesystem_uuid: str) -> None:
     subprocess.run(["mount", "-t", "ext4", f"UUID={filesystem_uuid}", str(STORAGE_MOUNT)], check=True)
 
 
-def migrate_storage(root: Path, filesystem_uuid: str) -> dict:
+def prepared_disk(root: Path, state: dict, device_id: str, filesystem_uuid: str) -> dict:
+    disk = _selected_disk(root, device_id)
+    if (
+        not valid_filesystem_uuid(filesystem_uuid)
+        or state.get("filesystemUuid") != filesystem_uuid
+        or (state.get("device") or {}).get("id") != device_id
+        or disk.get("filesystemUuid") != filesystem_uuid
+        or disk.get("filesystem") != "ext4"
+        or disk["mountPoints"]
+    ):
+        raise RuntimeError("The prepared drive is unavailable or its identity changed")
+    return disk
+
+
+def verify_appliance_data_mounts(root: Path) -> None:
+    config = _json_command([*compose_command(root), "config", "--format", "json"])
+    volumes = {item["target"]: item for item in config["services"]["api"]["volumes"]}
+    running_api = subprocess.run([*compose_command(root), "ps", "-q", "api"],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+    live_mounts = {}
+    if running_api:
+        details = _json_command(["docker", "inspect", running_api])
+        live_mounts = {item["Destination"]: item for item in details[0]["Mounts"]}
+    for name in ("uploads", "backups", "backup-staging"):
+        mount = volumes.get(f"/data/{name}", {})
+        live = live_mounts.get(f"/data/{name}", {})
+        if (mount.get("type") != "bind" or mount.get("source") != str(root / name)
+                or (running_api and (live.get("Type") != "bind" or live.get("Source") != str(root / name)))):
+            raise RuntimeError("The appliance must update its storage configuration before moving data")
+
+
+def migrate_storage(root: Path, filesystem_uuid: str, *, locked: bool = False) -> dict:
     if not valid_filesystem_uuid(filesystem_uuid):
         raise RuntimeError("Invalid filesystem UUID")
-    with LifecycleLock(root):
+    with (nullcontext() if locked else LifecycleLock(root)):
         state = read_storage_state(root)
+        if state.get("primary") != "internal":
+            raise RuntimeError("External primary storage is already configured")
+        prepared_disk(root, state, (state.get("device") or {}).get("id", ""), filesystem_uuid)
+        verify_appliance_data_mounts(root)
         original_state = dict(state)
         fstab = Path("/etc/fstab")
         original_fstab = fstab.read_text()
         source = root.resolve()
         state.update(phase="migrating", message="Moving application data")
         write_storage_state(root, state)
-        compose(root, "down", check=False)
+        mounted = bound = backup_bound = False
         try:
+            compose(root, "down")
             _mount_uuid(filesystem_uuid)
+            mounted = True
             application = STORAGE_MOUNT / "application"
             shares = STORAGE_MOUNT / "shares"
             backups = STORAGE_MOUNT / "backups"
@@ -622,23 +667,72 @@ def migrate_storage(root: Path, filesystem_uuid: str) -> dict:
                        f"{application} {root} none bind,x-systemd.requires-mounts-for={STORAGE_MOUNT} 0 0 {marker}\n"
                        f"{backups} {root / 'backups'} none bind,x-systemd.requires-mounts-for={STORAGE_MOUNT} 0 0 {marker}\n")
             atomic_write(fstab, "\n".join(lines) + "\n" + entries, 0o644)
-            state.update(primary="external", filesystemUuid=filesystem_uuid, phase="healthy", message="External storage is ready")
+            state.update(primary="external", filesystemUuid=filesystem_uuid, phase="migrating", message="Checking external storage")
             write_storage_state(application, state)
             # Retain the external-primary marker on the SD copy as a fail-closed boot guard.
             write_storage_state(root, state)
             subprocess.run(["mount", "--bind", str(application), str(root)], check=True)
+            bound = True
             subprocess.run(["mount", "--bind", str(backups), str(root / "backups")], check=True)
+            backup_bound = True
             compose(root, "up", "-d", "--wait")
             verify_http_services()
+            state.update(phase="healthy", message="External storage is ready")
+            write_storage_state(root, state)
             return state
         except Exception:
-            subprocess.run(["umount", str(root / "backups")], check=False)
-            subprocess.run(["umount", str(root)], check=False)
+            if bound:
+                compose(root, "down")
+            if backup_bound:
+                subprocess.run(["umount", str(root / "backups")], check=True)
+            if bound:
+                subprocess.run(["umount", str(root)], check=True)
+            if mounted:
+                subprocess.run(["umount", str(STORAGE_MOUNT)], check=True)
             atomic_write(fstab, original_fstab, 0o644)
-            compose(root, "up", "-d", check=False)
-            original_state.update(phase="failed", message="Migration failed; internal storage was restored")
+            original_state.update(phase="failed", message="Migration failed; using internal storage")
             write_storage_state(root, original_state)
+            compose(root, "up", "-d", check=False)
             raise
+
+
+def schedule_storage_setup(root: Path, device_id: str, filesystem_uuid: str | None,
+                           confirmation: str) -> tuple[dict, threading.Thread]:
+    lock = LifecycleLock(root)
+    lock.__enter__()
+    try:
+        state = read_storage_state(root)
+        if state.get("primary") != "internal":
+            raise RuntimeError("External primary storage is already configured")
+        verify_appliance_data_mounts(root)
+        if filesystem_uuid is not None:
+            prepared_disk(root, state, device_id, filesystem_uuid)
+        else:
+            disk = _selected_disk(root, device_id)
+            if disk["mountPoints"] or confirmation != STORAGE_CONFIRMATION:
+                raise RuntimeError("Select an unmounted drive and confirm that it can be erased")
+        state.update(phase="migrating" if filesystem_uuid else "preparing",
+                     message="Starting external storage setup")
+        write_storage_state(root, state)
+    except BaseException:
+        lock.__exit__()
+        raise
+
+    def setup() -> None:
+        try:
+            target = filesystem_uuid
+            if target is None:
+                target = prepare_storage(root, device_id, device_id, confirmation, locked=True)["filesystemUuid"]
+            migrate_storage(root, target, locked=True)
+        except Exception:
+            latest = read_storage_state(root)
+            if latest.get("phase") != "failed":
+                latest.update(phase="failed", message="External storage setup failed. Check the drive and retry.")
+                write_storage_state(root, latest)
+        finally:
+            lock.__exit__()
+
+    return state, threading.Thread(target=setup, daemon=True)
 
 
 def configure_nas(root: Path, enabled: bool, username: str | None = None, password: str | None = None) -> dict:
@@ -992,6 +1086,10 @@ def appliance_status(root: Path) -> dict:
 
 def serve(root: Path, socket_path: Path, public_key: Path) -> None:
     recover_interrupted_update(root)
+    storage = read_storage_state(root)
+    if storage.get("phase") in {"preparing", "migrating"}:
+        storage.update(phase="failed", message="External storage setup was interrupted. Check the drive before retrying.")
+        write_storage_state(root, storage)
     socket_path.parent.mkdir(parents=True, exist_ok=True)
     socket_path.unlink(missing_ok=True)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -1005,6 +1103,7 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
     while True:
         connection, _ = server.accept()
         with connection:
+            storage_worker = None
             try:
                 raw = connection.recv(65536).decode().strip()
                 payload = json.loads(raw) if raw.startswith("{") else {"operation": raw}
@@ -1022,6 +1121,11 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                     response = {"ok": True, "status": read_state(root)}
                 elif command == "storage.status":
                     response = {"ok": True, "status": appliance_status(root)}
+                elif command == "storage.setup":
+                    status, storage_worker = schedule_storage_setup(
+                        root, payload.get("deviceId", ""), payload.get("filesystemUuid"),
+                        payload.get("confirmation", ""))
+                    response = {"ok": True, "status": status}
                 elif command == "storage.prepare":
                     response = {"ok": True, "status": prepare_storage(
                         root, payload.get("deviceId", ""), payload.get("expectedDeviceId", ""),
@@ -1053,7 +1157,11 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                                 errorMessage="The update could not be checked. Verify appliance release configuration and network access.",
                                 rollbackPerformed=False)
                 response = {"ok": False, "error": str(exc)}
-            send_response(connection, response)
+            try:
+                send_response(connection, response)
+            finally:
+                if storage_worker is not None:
+                    storage_worker.start()
 
 
 def load_images(root: Path) -> None:

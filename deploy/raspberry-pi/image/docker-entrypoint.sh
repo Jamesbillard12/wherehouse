@@ -17,7 +17,8 @@ cp -R "$repository/deploy/raspberry-pi/image/bdebstrap/." "$stage/bdebstrap/"
 build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 git config --global --add safe.directory "$repository"
-docker build --platform linux/arm64 -t "wherehouse-api:$version" -t wherehouse-api:local "$repository/backend"
+docker build --platform linux/arm64 --build-arg "WHEREHOUSE_DROPBOX_APP_KEY=${WHEREHOUSE_DROPBOX_APP_KEY:-}" \
+  -t "wherehouse-api:$version" -t wherehouse-api:local "$repository/backend"
 docker build --platform linux/arm64 -t "wherehouse-web:$version" -t wherehouse-web:local \
   -f "$repository/deploy/docker/Dockerfile.web" "$repository"
 docker pull --platform linux/arm64 postgres:17-bookworm

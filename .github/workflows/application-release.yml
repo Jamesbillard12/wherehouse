@@ -20,6 +20,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
       WHEREHOUSE_RELEASE_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.event_name == 'push' && github.ref_name || inputs.tag }}/
+      WHEREHOUSE_DROPBOX_APP_KEY: ${{ vars.WHEREHOUSE_DROPBOX_APP_KEY }}
       CI: "true"
     steps:
       - uses: actions/checkout@v4

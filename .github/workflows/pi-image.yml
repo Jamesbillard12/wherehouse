@@ -21,6 +21,7 @@ jobs:
       matrix:
         model: [pi4, pi5]
     env:
+      WHEREHOUSE_DROPBOX_APP_KEY: ${{ vars.WHEREHOUSE_DROPBOX_APP_KEY }}
       WHEREHOUSE_UPDATE_MODE: enabled
       WHEREHOUSE_UPDATE_MANIFEST_URL: https://github.com/${{ github.repository }}/releases/latest/download/release.json
     steps:

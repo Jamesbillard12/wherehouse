@@ -10,8 +10,6 @@ import {
   getAutomaticUpdatePolicy,
   setAutomaticUpdatePolicy,
   getStorageStatus,
-  prepareStorage,
-  migrateStorage,
   enableNetworkStorage,
   disableNetworkStorage,
   getRemoteAdministrationStatus,
@@ -58,6 +56,9 @@ import { ErrorState, LoadingState, StatusMessage } from "../../components/whereh
 import { formatDate } from "../../shared/utils/date";
 import { message } from "../../shared/utils/errors";
 import type { SettingsSection } from "../../shared/utils/navigation";
+
+import { ExternalDriveSetup, useExternalDriveSetup } from "../storage/ExternalDriveSetup";
+import { DropboxConnectDialog } from "./DropboxConnectDialog";
 
 const sections: { id: SettingsSection; label: string; icon: typeof House }[] = [
   { id: "account", label: "Account", icon: CircleUserRound },
@@ -161,15 +162,9 @@ function useStorageStatus(token: string) {
 }
 
 function StorageSettings({ isOwner, token }: { isOwner: boolean; token: string }) {
-  const { status, error, setError, refresh } = useStorageStatus(token);
-  const [confirmation, setConfirmation] = useState("");
-  const [busy, setBusy] = useState(false);
-  const primaryDevice = status?.devices.find((drive) => drive.primary);
-  async function prepare(deviceId: string) {
-    setBusy(true); setError(null);
-    try { const prepared = await prepareStorage(token, deviceId, confirmation); if (prepared.filesystemUuid) await migrateStorage(token, prepared.filesystemUuid); await refresh(); setConfirmation(""); }
-    catch (reason) { setError(message(reason)); } finally { setBusy(false); }
-  }
+  const setup = useExternalDriveSetup(token);
+  const { status } = setup;
+  const primaryDevice = status?.primary === "external" ? status.devices.find((drive) => drive.primary) : null;
   return <>
     <p className="eyebrow">Appliance data</p><h2>Storage</h2>
     <div className="settings-card"><h3>Primary storage</h3>
@@ -181,16 +176,12 @@ function StorageSettings({ isOwner, token }: { isOwner: boolean; token: string }
       {status?.usage ? <p>{(status.usage.totalBytes / 1_000_000_000).toFixed(1)} GB total · {(status.usage.usedBytes / 1_000_000_000).toFixed(1)} GB used · {(status.usage.freeBytes / 1_000_000_000).toFixed(1)} GB free ({status.usage.percentUsed}% used)</p> : null}
       {status?.filesystemUuid ? <small>Filesystem ID {status.filesystemUuid}</small> : null}
     </div>
-    {status?.primary === "internal" ? <div className="settings-card"><h3>Attached USB drives</h3>
-      <p className="muted">Preparing a drive erases it completely, then safely stops and moves PostgreSQL, uploads, configuration, backups, and update state. The original SD copy is retained.</p>
-      {status.devices.filter((drive) => drive.selectable).map((drive) => <div className="backup-destination-header" key={drive.id}>
-        <div><strong>{drive.model ?? "USB drive"}</strong><small>{(drive.capacityBytes / 1_000_000_000).toFixed(0)} GB · {drive.filesystem ?? "Unformatted"}</small></div>
-        {isOwner ? <Button disabled={busy || confirmation !== "ERASE AND USE THIS DRIVE"} onClick={() => void prepare(drive.id)}>Prepare &amp; Migrate</Button> : null}
-      </div>)}
-      {isOwner && status.devices.some((drive) => drive.selectable) ? <label>Type <strong>ERASE AND USE THIS DRIVE</strong> to confirm<Input autoComplete="off" onChange={(event) => setConfirmation(event.target.value)} value={confirmation} /></label> : null}
-      {!status.devices.some((drive) => drive.selectable) ? <p>No supported USB HDD or SSD is attached. Operating-system disks are never selectable.</p> : null}
-    </div> : null}
-    {error ? <div className="alert">{error}</div> : null}
+    {!status || status.primary === "internal" || setup.busy ? (
+      <div className="settings-card">
+        <h3>Attached USB drives</h3>
+        <ExternalDriveSetup setup={setup} canManage={isOwner} />
+      </div>
+    ) : null}
   </>;
 }
 
@@ -340,6 +331,8 @@ function formatBytes(bytes: number): string {
 function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [authorization, setAuthorization] = useState<Awaited<ReturnType<typeof connectDropbox>> | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [running, setRunning] = useState(false);
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
@@ -364,11 +357,17 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
     }
   }
   async function connect() {
+    if (connecting) return;
+    setConnecting(true);
+    setError(null);
     try {
       const result = await connectDropbox(token);
-      location.assign(result.authorization_url);
+      if (result.mode === "code") setAuthorization(result);
+      else location.assign(result.authorization_url);
     } catch (reason) {
       setError(message(reason));
+    } finally {
+      setConnecting(false);
     }
   }
   async function disconnect() {
@@ -407,6 +406,9 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
         <LoadingState className="settings-card" label="Loading backup status…" />
       )}
       {error && status && !confirmingDisconnect ? <StatusMessage tone="error">{error}</StatusMessage> : null}
+      {authorization ? <DropboxConnectDialog authorization={authorization} token={token}
+        onClose={() => setAuthorization(null)}
+        onConnected={() => { setAuthorization(null); void refresh(); }} /> : null}
       <ConfirmDialog busy={disconnecting} confirmLabel="Disconnect Dropbox" description="Automatic remote backups to Dropbox will stop. Existing backup files in Dropbox are not deleted." destructive error={error} onCancel={() => { setConfirmingDisconnect(false); setError(null); }} onConfirm={disconnect} open={confirmingDisconnect} title="Disconnect Dropbox?" />
       <div className="settings-card backup-restore-card">
         <h3>Restore</h3>

@@ -21,7 +21,7 @@ export function runRemoteBackup(
 }
 
 export function connectDropbox(token: string, baseUrl?: string) {
-  return apiRequest<{ authorization_url: string }>(
+  return apiRequest<{ authorization_url: string; mode: "code" | "redirect"; state: string }>(
     "/backups/providers/dropbox/connect",
     {
       baseUrl,
@@ -29,6 +29,12 @@ export function connectDropbox(token: string, baseUrl?: string) {
       token,
     },
   );
+}
+
+export function completeDropbox(token: string, state: string, code: string, baseUrl?: string) {
+  return apiRequest<void>("/backups/providers/dropbox/complete", {
+    baseUrl, token, method: "POST", body: { state, code },
+  });
 }
 
 export function disconnectDropbox(token: string, baseUrl?: string) {

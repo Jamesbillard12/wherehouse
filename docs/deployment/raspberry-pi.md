@@ -37,6 +37,20 @@ Settings → System can check and install; the host operation continues while we
 
 See [Application OTA operations](application-ota.md) for building, publishing, recovery, and validation.
 
+## External drive setup
+
+An owner can set up a USB drive during first run or from **Settings → Storage**. Identify the
+drive by its model and capacity. A new selection requires explicit erasure confirmation.
+If WhereHouse recognizes a drive it already prepared, **Use prepared drive** resumes the setup
+without formatting again. The Pi owns the copy and verification so a browser disconnect during
+the restart does not stop the operation. Reopen **Storage** to see its status.
+
+The configured drive holds PostgreSQL, uploads, and local backups. The original SD data is
+retained, and the appliance mounts the external drive by filesystem UUID. If a previously
+installed appliance uses legacy Docker volumes for uploads or backups, update its host storage
+configuration and preserve those files before enabling this workflow. The host checks these
+mounts before permitting drive preparation or migration.
+
 ## Printer discovery
 
 Pi images install CUPS with USB and DNS-SD backends. CUPS runs on the host, keeps its package

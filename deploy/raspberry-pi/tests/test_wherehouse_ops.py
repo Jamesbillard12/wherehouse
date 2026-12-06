@@ -56,6 +56,41 @@ class FirstBootTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Invalid filesystem UUID"):
                 ops.migrate_storage(Path(directory), "$(touch /tmp/nope)")
 
+    def test_storage_setup_resumes_only_the_prepared_drive_without_formatting(self):
+        filesystem = "7c574844-f60a-49ef-a208-78d453504b63"
+        device = {"id": "stable-hardware-id", "filesystemUuid": filesystem,
+                  "filesystem": "ext4", "mountPoints": []}
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            ops, "verify_appliance_data_mounts",
+        ), patch.object(ops, "_selected_disk", return_value=device), patch.object(
+            ops, "prepare_storage",
+        ) as prepare, patch.object(ops, "migrate_storage") as migrate:
+            root = Path(directory)
+            state = ops.read_storage_state(root)
+            state.update(device={"id": device["id"]}, filesystemUuid=filesystem, phase="prepared")
+            ops.write_storage_state(root, state)
+            with self.assertRaisesRegex(RuntimeError, "identity changed"):
+                ops.schedule_storage_setup(root, "wrong-disk", filesystem, "")
+            accepted, worker = ops.schedule_storage_setup(root, device["id"], filesystem, "")
+            self.assertEqual("migrating", accepted["phase"])
+            migrate.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "already running"):
+                ops.schedule_storage_setup(root, device["id"], filesystem, "")
+            worker.start()
+            worker.join(timeout=2)
+            prepare.assert_not_called()
+            migrate.assert_called_once_with(root, filesystem, locked=True)
+
+    def test_storage_setup_validates_mounts_before_erasing(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            ops, "verify_appliance_data_mounts", side_effect=RuntimeError("legacy Docker volumes")
+        ), patch.object(ops, "prepare_storage") as prepare:
+            root = Path(directory)
+            with self.assertRaisesRegex(RuntimeError, "legacy Docker volumes"):
+                ops.schedule_storage_setup(root, "drive-id", None, ops.STORAGE_CONFIRMATION)
+            self.assertEqual("healthy", ops.read_storage_state(root)["phase"])
+            prepare.assert_not_called()
+
     def test_nas_is_disabled_by_default_and_credentials_are_validated_before_commands(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
