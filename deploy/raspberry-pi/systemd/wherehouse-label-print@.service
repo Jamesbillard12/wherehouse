@@ -8,6 +8,7 @@ User=wherehouse-printers
 WorkingDirectory=/opt/wherehouse/device-service
 StateDirectory=wherehouse-label-print
 StateDirectoryMode=0700
+EnvironmentFile=-/etc/default/wherehouse-label-print
 ExecStart=/usr/bin/python3 -B -m device_service.appliance_printing
 StandardInput=socket
 StandardOutput=null

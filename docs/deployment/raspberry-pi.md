@@ -82,6 +82,7 @@ sudo lpadmin -p wherehouse-labels -E -v '<BROTHER_IPP_URI>' -m everywhere -o pri
 lpoptions -p wherehouse-labels -l
 # Replace LABEL_MEDIA with the queue's option for the loaded roll.
 sudo lpadmin -p wherehouse-labels -o media-default=LABEL_MEDIA
+sudo lpadmin -p wherehouse-labels -o CutMedia=EndOfPage
 ```
 
 Use a roll whose printable area fits a 22 mm square. From an item or container, open **Print QR**
@@ -94,6 +95,47 @@ Repeat the web workflow with the printer powered off. Confirm discovery feedback
 was queued. Power it back on, retry from the same dialog, and confirm one label prints with no
 browser print dialog. Check the printer and label dimensions on physical hardware before relying
 on this path.
+
+#### Brother cutter behavior
+
+The QL-820NWB reports IPP trimming support. The IPP Everywhere PPD generated on the Pi mapped
+it to `CutMedia` but defaulted to `None`, so a successful print could leave labels attached
+to the roll. WhereHouse now sends `trim-after-pages` with the PDF job by default. It keeps
+the selected CUPS media and the 22 mm QR drawing for both continuous and die-cut rolls.
+
+Owner administrators can set the following in `/etc/default/wherehouse-label-print`. The
+socket starts a new service for each request and reads the file on activation.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `WHEREHOUSE_LABEL_CUT_EVERY` | `1` | Cut after each label. `0` disables periodic cutting. |
+| `WHEREHOUSE_LABEL_CUT_AT_END` | `1` | Cut at the end of the job. `0` disables the end cut. |
+| `WHEREHOUSE_LABEL_RASTER_STOCK` | Unset | Keep the standard CUPS PDF path. A supported stock selects Brother raster instead. |
+
+On the PDF path, CUPS supports per-page cutting, end-of-job cutting (frequency `0` with end
+cutting enabled), and no cutting (both `0`). Independent end cutting with a positive frequency
+or intervals above one require the raster path. The app sends the cut request through IPP and
+lets CUPS convert the PDF to the printer's advertised format.
+
+The opt-in raster path requires a separate raw CUPS queue named `wherehouse-labels-raster`
+pointed to `socket://<same-brother-host>:9100`. Keep the existing IPP queue for readiness checks.
+On CUPS versions with raw queue support, create it with:
+
+```sh
+sudo lpadmin -p wherehouse-labels-raster -E -m raw \
+  -v 'socket://<same-brother-host>:9100' -o printer-error-policy=abort-job \
+  -o printer-is-shared=false
+```
+
+Use stock matching the loaded monochrome roll, such as `62x30-roll`, `29x90-die-cut`, or
+`62x100-die-cut`. This path emits Brother raster, including the auto-cut flag, interval, end
+flag, per-page print terminator, and final print-and-feed byte. It refuses an IPP destination,
+another printer, or an unsupported stock. USB remains available through discovery. The
+[Brother raster reference](https://download.brother.com/welcome/docp100278/cv_ql800_eng_raster_101.pdf)
+specifies the command bytes and media offsets.
+
+The web button submits one label. The print service batches up to 25 QR payloads in a single
+job when called with a `payloads` array. Cut intervals apply within that job.
 
 ### Physical validation
 

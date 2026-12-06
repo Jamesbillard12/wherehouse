@@ -110,3 +110,61 @@ def test_rejects_arbitrary_print_payload(tmp_path):
         "status": "invalid"
     }
     assert not ledger.exists()
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        ("socket://printer.local:9100", True),
+        ("ipp://printer.local/ipp/print", False),
+        ("socket://other-printer.local:9100", False),
+        ("socket://printer.local:631", False),
+    ],
+)
+def test_raw_queue_requires_same_printer_and_raw_network_protocol(monkeypatch, uri, expected):
+    run = AsyncMock(return_value=(0, f"{READY_QUEUE}device for wherehouse-labels-raster: {uri}\n"))
+    monkeypatch.setattr(label_printing, "command", run)
+    assert asyncio.run(label_printing.raster_queue_ready()) is expected
+
+
+def test_multi_label_pdf_requests_cut_after_each_page(monkeypatch, tmp_path):
+    monkeypatch.setattr(label_printing, "queue_readiness", AsyncMock(return_value="ready"))
+    render = Mock()
+    monkeypatch.setattr(label_printing, "render_labels", render)
+    run = AsyncMock(return_value=(0, "request id is wherehouse-labels-209 (1 file)"))
+    monkeypatch.setattr(label_printing, "command", run)
+    payloads = (PAYLOAD, PAYLOAD[:-1] + "b")
+    result = asyncio.run(label_printing.print_labels(OPERATION_ID, payloads, tmp_path / "jobs.db"))
+    assert result == {"status": "queued", "jobId": "wherehouse-labels-209"}
+    assert render.call_args.args[0] == payloads
+    assert run.await_args.args[-4:-1] == ("finishings=60", "-o", "CutMedia=EndOfPage")
+    assert run.await_args.args[-1].endswith(".pdf")
+    assert "raw" not in run.await_args.args
+
+
+def test_raster_batch_submits_only_to_the_explicit_raw_queue(monkeypatch, tmp_path):
+    monkeypatch.setenv("WHEREHOUSE_LABEL_RASTER_STOCK", "62x30-roll")
+    monkeypatch.setenv("WHEREHOUSE_LABEL_CUT_EVERY", "2")
+    monkeypatch.setenv("WHEREHOUSE_LABEL_CUT_AT_END", "0")
+    monkeypatch.setattr(label_printing, "queue_readiness", AsyncMock(return_value="ready"))
+    monkeypatch.setattr(label_printing, "raster_queue_ready", AsyncMock(side_effect=[False, True]))
+    render = Mock()
+    monkeypatch.setattr(label_printing, "render_raster_labels", render)
+    run = AsyncMock(return_value=(0, "request id is wherehouse-labels-raster-210 (1 file)"))
+    monkeypatch.setattr(label_printing, "command", run)
+    payloads = (PAYLOAD, PAYLOAD[:-1] + "b")
+    ledger = tmp_path / "jobs.db"
+
+    assert asyncio.run(label_printing.print_labels(OPERATION_ID, payloads, ledger)) == {
+        "status": "unavailable"
+    }
+    run.assert_not_called()
+    render.assert_not_called()
+    assert asyncio.run(label_printing.print_labels(OPERATION_ID, payloads, ledger)) == {
+        "status": "queued",
+        "jobId": "wherehouse-labels-raster-210",
+    }
+    assert run.await_args.args[3:5] == ("-d", "wherehouse-labels-raster")
+    assert run.await_args.args[-3:-1] == ("-o", "raw")
+    assert run.await_args.args[-1].endswith(".raster")
+    assert render.call_args.args[3].raster_commands() == bytes.fromhex("1b694d40 1b694102 1b694b00")
