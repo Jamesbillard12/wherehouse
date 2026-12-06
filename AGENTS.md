@@ -5,6 +5,8 @@ WhereHouse is a local-first household inventory platform. Read the [documentatio
 architecture/ADR documents before changing it. MVP user capabilities, MVP architectural foundations,
 and post-MVP implementations are distinct; do not turn future adapters into current product scope.
 
+For language conventions and package checks, follow the [programming conventions](docs/development/programming-conventions.md).
+
 ## Architecture rules
 
 - Scope new domain behavior to `Workspace`, pass workspace context explicitly to backend services, and
@@ -87,6 +89,10 @@ feedback, and dense health panels specialized when their interaction or informat
 different from a generic state presentation.
 
 ## Workflow and verification
+
+For multi-step changes, plan and make small, independently testable commits as you work. Run the
+relevant checks before each commit and inspect what is staged. Follow the
+[commit conventions](docs/development/programming-conventions.md#commits).
 
 Inspect local guidance and actual code, make the smallest coherent change, and preserve separation of
 business logic, persistence, transport and UI. Test rules at application/domain level, adapters at

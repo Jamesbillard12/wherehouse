@@ -1,6 +1,7 @@
 # Development documentation
 
 - [Local development](local-development.md)
+- [Programming conventions](programming-conventions.md)
 - [Source formatting](formatting.md)
 - [Testing](testing.md)
 - [Python device-service migration](python-device-migration.md)
