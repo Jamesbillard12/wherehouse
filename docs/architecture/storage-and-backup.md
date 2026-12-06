@@ -101,3 +101,12 @@ mounts and the controller validates those mounts before opening a migration.
 The Dropbox adapter supports PKCE authorization with a one-time code entered in the owner’s
 WhereHouse session. The appliance needs the public publisher app key, and the account refresh
 token stays on the appliance.
+
+
+### Backup scheduling
+
+The Pi's lifecycle controller persists an owner-authorized schedule and runs one catch-up job
+after downtime. It coordinates scheduled snapshots with storage moves, updates, and manual
+backup jobs. One verified artifact can serve both destinations. Retention tracks which
+scheduled artifacts were verified and only removes older scheduled copies after successful
+verification at the destination. Dropbox scheduling is tied to the approved account connection.

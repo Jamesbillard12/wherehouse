@@ -73,6 +73,23 @@ friendly local/external-storage health without exposing absolute paths. Web can 
 disconnect, and run Dropbox backup. Mobile presents status and last success only. Local destination
 configuration and raw-path health remain CLI-only.
 
+## Scheduled backups
+
+In **Settings → Backup & Restore → Backup schedule**, an appliance owner can choose Daily,
+Weekly, or Off, and enable local storage and Dropbox separately. The schedule starts off.
+The selected time follows the time zone shown in the form. The Pi runs the schedule with
+the browser closed and catches up once after a missed run when the app and primary storage are
+available.
+
+WhereHouse pauses API writes while capturing a consistent snapshot, then starts the app again
+before storing and verifying the archive. It retains up to seven verified scheduled backups per
+destination and leaves manual and pre-update backups alone. The page reports the next run,
+last successful backups, and any errors. Connecting or changing Dropbox requires explicit approval
+of scheduled uploads for that connection. Manual backups remain available between scheduled runs.
+
+Scheduled backups need the updated appliance controller. A staged controller becomes active
+when its host service next starts.
+
 ## Clean restore
 
 Create a brand-new empty PostgreSQL database and an empty media destination, configure the new

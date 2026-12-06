@@ -44,3 +44,31 @@ export function disconnectDropbox(token: string, baseUrl?: string) {
     token,
   });
 }
+
+export type BackupScheduleDestination = "local" | "dropbox";
+
+export type BackupScheduleSettings = {
+  frequency: "off" | "daily" | "weekly";
+  time: string;
+  timeZone: string;
+  weekday: number;
+  destinations: BackupScheduleDestination[];
+};
+
+export type BackupSchedule = BackupScheduleSettings & {
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  phase: "idle" | "running";
+  dropboxNeedsApproval: boolean;
+  results: Partial<Record<BackupScheduleDestination, { lastSuccessfulAt?: string; message?: string | null }>>;
+};
+
+export function getBackupSchedule(token: string, baseUrl?: string) {
+  return apiRequest<BackupSchedule | null>("/system/backup-schedule", { baseUrl, token });
+}
+
+export function saveBackupSchedule(token: string, settings: BackupScheduleSettings, baseUrl?: string) {
+  return apiRequest<BackupSchedule>("/system/backup-schedule", {
+    baseUrl, token, method: "PUT", body: settings,
+  });
+}

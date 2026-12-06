@@ -59,6 +59,7 @@ import { message } from "../../shared/utils/errors";
 import type { SettingsSection } from "../../shared/utils/navigation";
 
 import { ExternalDriveSetup, useExternalDriveSetup } from "../storage/ExternalDriveSetup";
+import { BackupScheduleCard } from "./BackupScheduleCard";
 import { DropboxConnectDialog } from "./DropboxConnectDialog";
 
 const sections: { id: SettingsSection; label: string; icon: typeof House }[] = [
@@ -432,6 +433,8 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
         description="WhereHouse will stop using this Dropbox connection. Existing backup files remain in Dropbox."
         destructive error={error} onCancel={() => { setConfirmingDisconnect(false); setError(null); }}
         onConfirm={disconnect} open={confirmingDisconnect} title="Remove Dropbox connection?" />
+      {isOwner && status ? <BackupScheduleCard token={token}
+        dropboxConnected={status.destinations.some(destination => destination.provider === "dropbox" && destination.state === "connected")} /> : null}
       <div className="settings-card backup-restore-card">
         <h3>Restore</h3>
         <p className="muted">

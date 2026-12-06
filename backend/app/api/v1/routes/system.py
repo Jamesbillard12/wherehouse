@@ -1,4 +1,5 @@
 import asyncio
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -98,6 +99,14 @@ async def require_appliance_owner(principal: PrincipalDep, session: SessionDep) 
     await require_instance_owner(principal, session)
 
 
+class BackupScheduleRequest(BaseModel):
+    frequency: Literal["off", "daily", "weekly"]
+    time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    timeZone: str = Field(min_length=1, max_length=128)
+    weekday: int = Field(ge=0, le=6)
+    destinations: list[Literal["local", "dropbox"]] = Field(max_length=2)
+
+
 class PrepareStorageRequest(BaseModel):
     device_id: str = Field(min_length=1, max_length=128)
     expected_device_id: str = Field(min_length=1, max_length=128)
@@ -160,6 +169,29 @@ async def update_policy(principal: PrincipalDep) -> dict:
 async def set_update_policy(body: UpdatePolicyRequest, principal: PrincipalDep, session: SessionDep) -> dict:
     await require_instance_owner(principal, session)
     return await appliance_request("update_policy.set", {"policy": body.policy})
+
+
+@router.get("/system/backup-schedule")
+async def backup_schedule(principal: PrincipalDep, session: SessionDep) -> dict | None:
+    await require_instance_owner(principal, session)
+    if not get_settings().storage_management_enabled:
+        return None
+    try:
+        return await appliance_request("backup.schedule")
+    except HTTPException as exc:
+        if exc.detail == "Unsupported operation":
+            raise HTTPException(status_code=503, detail="Update the appliance controller to schedule backups") from exc
+        raise
+
+
+@router.put("/system/backup-schedule")
+async def set_backup_schedule(
+    body: BackupScheduleRequest, principal: PrincipalDep, session: SessionDep
+) -> dict:
+    await require_instance_owner(principal, session)
+    if not get_settings().storage_management_enabled:
+        raise HTTPException(status_code=404, detail="Appliance backup scheduling is unavailable")
+    return await appliance_request("backup.schedule.set", body.model_dump())
 
 
 @router.get("/system/storage")

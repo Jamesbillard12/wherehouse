@@ -21,10 +21,11 @@ import threading
 import time
 import uuid
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from urllib import error, parse, request
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_ROOT = Path("/var/lib/wherehouse")
 INSTALL_DIR = Path("/opt/wherehouse")
@@ -35,6 +36,8 @@ CURRENT_SCHEMA_REVISION = 13
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 STATE_NAME = "update-state.json"
 LOCK_NAME = "lifecycle.lock"
+BACKUP_RUN_LOCK = "backup-run.lock"
+BACKUP_SCHEDULE_STATE = "backup-schedule.json"
 STORAGE_STATE_NAME = "storage-state.json"
 STORAGE_MOUNT = Path("/mnt/wherehouse-storage")
 APPLIANCE_SOCKET = Path("/run/wherehouse/ops.sock")
@@ -406,8 +409,9 @@ def activate_updater(root: Path, release: str, manifest: dict) -> None:
 
 
 class LifecycleLock:
-    def __init__(self, root: Path):
-        self.path = (APPLIANCE_SOCKET.parent if root == DEFAULT_ROOT else root / "config") / LOCK_NAME
+    def __init__(self, root: Path, *, name: str = LOCK_NAME):
+        directory = APPLIANCE_SOCKET.parent if root == DEFAULT_ROOT and name == LOCK_NAME else root / "config"
+        self.path = directory / name
         self.handle = None
 
     def __enter__(self):
@@ -1084,6 +1088,161 @@ def appliance_status(root: Path) -> dict:
     return state
 
 
+def read_backup_schedule(root: Path) -> dict:
+    path = root / "config" / BACKUP_SCHEDULE_STATE
+    if not path.exists():
+        return {
+            "frequency": "off", "time": "02:00", "timeZone": "UTC", "weekday": 6,
+            "destinations": ["local"], "nextRunAt": None, "lastRunAt": None,
+            "phase": "idle", "results": {},
+        }
+    return json.loads(path.read_text())
+
+
+def write_backup_schedule(root: Path, schedule: dict) -> None:
+    atomic_write(root / "config" / BACKUP_SCHEDULE_STATE, json.dumps(schedule, sort_keys=True) + "\n")
+
+
+def next_backup_run(schedule: dict, now: datetime) -> datetime | None:
+    frequency = schedule["frequency"]
+    if frequency == "off":
+        return None
+    zone = ZoneInfo(schedule["timeZone"])
+    hour, minute = map(int, schedule["time"].split(":"))
+    local = now.astimezone(zone)
+    day = local.date()
+    interval = timedelta(days=1)
+    if frequency == "weekly":
+        day += timedelta(days=(schedule["weekday"] - day.weekday()) % 7)
+        interval = timedelta(days=7)
+
+    def at_time(date):
+        return datetime(date.year, date.month, date.day, hour, minute, tzinfo=zone).astimezone(timezone.utc)
+
+    candidate = at_time(day)
+    return candidate if candidate > now else at_time(day + interval)
+
+
+def dropbox_connection_fingerprint(root: Path) -> str | None:
+    try:
+        credential = root / "config" / "dropbox-backup-credentials.json"
+        return hashlib.sha256(credential.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def backup_schedule_status(root: Path) -> dict:
+    schedule = read_backup_schedule(root)
+    fingerprint = schedule.pop("dropboxConnection", None)
+    schedule["dropboxNeedsApproval"] = (
+        "dropbox" in schedule["destinations"]
+        and (not fingerprint or fingerprint != dropbox_connection_fingerprint(root))
+    )
+    return schedule
+
+
+def save_backup_schedule(root: Path, payload: dict) -> dict:
+    frequency = payload.get("frequency")
+    hour = payload.get("time")
+    zone = payload.get("timeZone")
+    weekday = payload.get("weekday")
+    destinations = payload.get("destinations")
+    if (
+        frequency not in ("off", "daily", "weekly")
+        or not isinstance(hour, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", hour)
+        or not isinstance(zone, str) or not 1 <= len(zone) <= 128
+        or type(weekday) is not int or not 0 <= weekday <= 6
+        or not isinstance(destinations, list) or len(destinations) > 2
+        or any(item not in ("local", "dropbox") for item in destinations)
+        or (frequency != "off" and not destinations)
+    ):
+        raise RuntimeError("Choose a valid backup schedule and destination")
+    try:
+        ZoneInfo(zone)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise RuntimeError("Choose a valid time zone") from exc
+
+    with LifecycleLock(root):
+        fingerprint = dropbox_connection_fingerprint(root) if "dropbox" in destinations else None
+        if frequency != "off" and "dropbox" in destinations and not fingerprint:
+            raise RuntimeError("Connect Dropbox in WhereHouse before enabling scheduled uploads")
+        schedule = read_backup_schedule(root)
+        schedule.update(frequency=frequency, time=hour, timeZone=zone, weekday=weekday,
+                        destinations=list(dict.fromkeys(destinations)), dropboxConnection=fingerprint,
+                        phase="idle")
+        due = next_backup_run(schedule, datetime.now(timezone.utc))
+        schedule["nextRunAt"] = due.isoformat() if due else None
+        write_backup_schedule(root, schedule)
+        return backup_schedule_status(root)
+
+
+def backup_api_ready() -> bool:
+    try:
+        with request.urlopen("http://127.0.0.1/api/v1/health", timeout=3) as response:
+            return response.status == 200
+    except (OSError, error.URLError):
+        return False
+
+
+def run_backup_schedule_task(root: Path) -> None:
+    with LifecycleLock(root), LifecycleLock(root, name=BACKUP_RUN_LOCK):
+        now = datetime.now(timezone.utc)
+        schedule = read_backup_schedule(root)
+        due = schedule["nextRunAt"]
+        if schedule["frequency"] == "off" or not due or datetime.fromisoformat(due) > now:
+            return
+        validate_storage(root)
+        if not backup_api_ready():
+            return
+        due = next_backup_run(schedule, now)
+        schedule.update(phase="running", lastRunAt=now.isoformat(), nextRunAt=due.isoformat() if due else None)
+        write_backup_schedule(root, schedule)
+
+        results = schedule["results"]
+        destinations = schedule["destinations"].copy()
+        # An owner must explicitly opt in again after a Dropbox account is connected or replaced.
+        if "dropbox" in destinations and backup_schedule_status(root)["dropboxNeedsApproval"]:
+            destinations.remove("dropbox")
+            results.setdefault("dropbox", {})["message"] = "Approve scheduled uploads for the current Dropbox connection."
+        if destinations:
+            command = [*compose_command(root), "run", "--rm", "-T", "--no-deps", "api",
+                       "/app/.venv/bin/python", "-m", "app.application.backups.cli"]
+            try:
+                try:
+                    compose(root, "stop", "api")
+                    snapshot = _json_command([*command, "scheduled-snapshot"])
+                finally:
+                    compose(root, "start", "api")
+                worker_results = _json_command([
+                    *command, "scheduled-publish", snapshot["key"], *destinations,
+                ])
+                for name in destinations:
+                    outcome = worker_results[name]
+                    status = results.setdefault(name, {})
+                    if outcome["verified"]:
+                        status["lastSuccessfulAt"] = utc_now()
+                    status["message"] = outcome["message"]
+            except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+                for name in destinations:
+                    results.setdefault(name, {})["message"] = "The scheduled backup could not be completed."
+
+        schedule["phase"] = "idle"
+        write_backup_schedule(root, schedule)
+
+
+def watch_backup_schedule(root: Path) -> None:
+    while True:
+        try:
+            schedule = read_backup_schedule(root)
+            next_run = schedule["nextRunAt"]
+            if next_run and datetime.fromisoformat(next_run) <= datetime.now(timezone.utc):
+                run_backup_schedule_task(root)
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError):
+            # A busy appliance or unavailable primary drive leaves the pending run queued.
+            pass
+        time.sleep(30)
+
+
 def serve(root: Path, socket_path: Path, public_key: Path) -> None:
     recover_interrupted_update(root)
     storage = read_storage_state(root)
@@ -1100,6 +1259,18 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
     server.listen(8)
     if read_update_policy(root)["policy"] == "all":
         start_update(root, public_key)
+    schedule = read_backup_schedule(root)
+    if schedule["phase"] == "running":
+        schedule["phase"] = "idle"
+        for destination in schedule["destinations"]:
+            schedule["results"].setdefault(destination, {})["message"] = "The previous backup was interrupted."
+        write_backup_schedule(root, schedule)
+        try:
+            validate_storage(root)
+            compose(root, "start", "api", check=False)
+        except (RuntimeError, OSError):
+            pass
+    threading.Thread(target=watch_backup_schedule, args=(root,), daemon=True).start()
     while True:
         connection, _ = server.accept()
         with connection:
@@ -1144,6 +1315,10 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                         root, True, payload.get("publicKey"))}
                 elif command == "remote_admin.disable":
                     response = {"ok": True, "status": configure_remote_admin(root, False)}
+                elif command == "backup.schedule":
+                    response = {"ok": True, "status": backup_schedule_status(root)}
+                elif command == "backup.schedule.set":
+                    response = {"ok": True, "status": save_backup_schedule(root, payload)}
                 elif command == "update_policy.status":
                     response = {"ok": True, "status": read_update_policy(root)}
                 elif command == "update_policy.set":

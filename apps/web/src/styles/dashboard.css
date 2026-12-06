@@ -101,6 +101,8 @@
 .backup-destination-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
 .backup-storage-usage { display: grid; gap: 0.4rem; font-size: 0.85rem; color: var(--muted-text); }
 .backup-storage-usage meter { width: 100%; height: 0.75rem; }
+.settings-card .backup-schedule-target { display: flex; align-items: center; gap: 0.55rem; }
+.settings-card .backup-schedule-target input { min-height: 0; accent-color: var(--action); }
 .backup-restore-card { margin-top: 1.25rem; }
 .add-workspace-form { margin-bottom: 1rem; }
 .add-workspace-form .primary-button { justify-self: start; }

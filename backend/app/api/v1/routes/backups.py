@@ -34,6 +34,7 @@ from app.core.config import get_settings
 from app.infrastructure.backups import DropboxBackupProvider, LocalBackupProvider, PostgresBackup
 from app.infrastructure.backups.dropbox_credentials import DropboxCredentialStore
 from app.infrastructure.backups.local_config import LocalDestinationStore
+from app.infrastructure.backups.lock import appliance_backup_lock
 from app.models import WorkspaceMembership, WorkspaceRole
 from app.schemas.backups import BackupStatusRead
 from app.services.image_storage import get_image_storage
@@ -140,21 +141,26 @@ async def run_remote_backup(
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     try:
-        provider = provider_from_settings(provider_name)
-        keys = await canonical_media_keys()
-        workspace_metadata = await workspace_identities()
-        media = SelectedMediaRepository(get_image_storage(), keys)
-        artifact = await asyncio.to_thread(
-            create_artifact,
-            Path(settings.backup_staging_dir),
-            PostgresBackup(settings.database_url),
-            media,
-            schema_revision(),
-            application_version(),
-            workspace_metadata,
-        )
-        stored = await asyncio.to_thread(BackupService(provider).store, artifact)
-        return {"key": stored.key, "size": stored.size}
+        with appliance_backup_lock(
+            Path(settings.appliance_data_dir), enabled=settings.storage_management_enabled
+        ):
+            provider = provider_from_settings(provider_name)
+            keys = await canonical_media_keys()
+            workspace_metadata = await workspace_identities()
+            media = SelectedMediaRepository(get_image_storage(), keys)
+            artifact = await asyncio.to_thread(
+                create_artifact,
+                Path(settings.backup_staging_dir),
+                PostgresBackup(settings.database_url),
+                media,
+                schema_revision(),
+                application_version(),
+                workspace_metadata,
+            )
+            stored = await asyncio.to_thread(BackupService(provider).store, artifact)
+            return {"key": stored.key, "size": stored.size}
+    except BlockingIOError as error:
+        raise HTTPException(status_code=409, detail="A backup is already running") from error
     except BackupError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
@@ -218,14 +224,19 @@ async def store_dropbox_authorization(code: str, pending: DropboxAuthorization) 
     if settings.dropbox_app_secret:
         fields["client_secret"] = settings.dropbox_app_secret
     try:
-        refresh_token = await asyncio.to_thread(exchange_dropbox_code, fields)
+        with appliance_backup_lock(
+            Path(settings.appliance_data_dir), enabled=settings.storage_management_enabled
+        ):
+            refresh_token = await asyncio.to_thread(exchange_dropbox_code, fields)
+            if not refresh_token:
+                raise HTTPException(status_code=502, detail="Dropbox did not provide offline authorization")
+            DropboxCredentialStore(settings.dropbox_credential_file).save(refresh_token)
+    except BlockingIOError as error:
+        raise HTTPException(status_code=409, detail="Try reconnecting Dropbox after the backup finishes") from error
     except (error.HTTPError, error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise HTTPException(
             status_code=502, detail="Dropbox authorization could not be completed"
         ) from exc
-    if not refresh_token:
-        raise HTTPException(status_code=502, detail="Dropbox did not provide offline authorization")
-    DropboxCredentialStore(settings.dropbox_credential_file).save(refresh_token)
 
 
 @router.post("/backups/providers/dropbox/complete", status_code=204)
@@ -249,4 +260,10 @@ async def disconnect_dropbox(principal: PrincipalDep, session: SessionDep) -> No
             status_code=409,
             detail="Dropbox is configured by environment; remove it from server configuration",
         )
-    DropboxCredentialStore(settings.dropbox_credential_file).delete()
+    try:
+        with appliance_backup_lock(
+            Path(settings.appliance_data_dir), enabled=settings.storage_management_enabled
+        ):
+            DropboxCredentialStore(settings.dropbox_credential_file).delete()
+    except BlockingIOError as error:
+        raise HTTPException(status_code=409, detail="Wait for the backup to finish before removing Dropbox") from error
