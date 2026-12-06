@@ -90,6 +90,10 @@ different from a generic state presentation.
 
 ## Workflow and verification
 
+For multi-step changes, plan and make small, independently testable commits as you work. Run the
+relevant checks before each commit and inspect what is staged. Follow the
+[commit conventions](docs/development/programming-conventions.md#commits).
+
 Inspect local guidance and actual code, make the smallest coherent change, and preserve separation of
 business logic, persistence, transport and UI. Test rules at application/domain level, adapters at
 route/component level, and critical workflows end to end. Run relevant Pytest/Ruff and TypeScript

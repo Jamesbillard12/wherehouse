@@ -42,6 +42,19 @@ Keep behavior changes and formatting changes scoped to the feature.
   Inspect existing UI primitives, feature components and forms before adding new ones. Follow the
   [frontend ownership guide](../architecture/frontend-component-architecture.md).
 
+## Commits
+
+- Split a multi-step change into commits with one purpose each. Plan the boundaries before editing
+  and commit each working step as you finish it.
+- Include the tests and any configuration needed for the behavior in the same commit. Each commit
+  should leave the affected code buildable and its relevant checks passing. Keep dependent edits
+  together when separating them would break an intermediate commit.
+- Run the smallest relevant checks before each commit. Review the staged diff for unrelated changes
+  and write a message that describes the change.
+- For example, a discovery feature could first capture the existing HTTP contract in tests, then
+  add a provider with fixture-based tests, then wire it into the appliance with packaging checks.
+  A single cohesive fix can be one commit.
+
 ## Checks before review
 
 Run the checks that cover the code you changed. From the repository root:
