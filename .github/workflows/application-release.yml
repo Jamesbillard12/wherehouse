@@ -89,13 +89,16 @@ jobs:
         if: ${{ always() }}
         shell: bash
         run: rm -f -- "$WHEREHOUSE_RELEASE_SIGNING_KEY" "$WHEREHOUSE_RELEASE_PUBLIC_KEY"
-      - name: Publish immutable GitHub Release assets
+      - name: Verify assets and publish the GitHub draft
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PUBLIC_KEY_PEM: ${{ secrets.WHEREHOUSE_RELEASE_PUBLIC_KEY_PEM }}
         shell: bash
         run: |
           set -euo pipefail
-          version="${RELEASE_TAG#v}"
-          test -z "$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | select(.name == "release.json")' 2>/dev/null || true)" || { echo 'Release artifacts already published; refusing overwrite' >&2; exit 1; }
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --verify-tag --title "WhereHouse $version" --generate-notes
-          gh release upload "$RELEASE_TAG" dist/releases/"$version"/*
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$PUBLIC_KEY_PEM" > "$key"
+          python3 deploy/raspberry-pi/release/publish_release.py \
+            "$RELEASE_TAG" "$GH_REPO" "dist/releases/${RELEASE_TAG#v}" "$key"

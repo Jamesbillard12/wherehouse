@@ -43,6 +43,10 @@ authenticates the configured publisher key. Production appliances use
 discovery-only and the signed manifest points to the immutable tag-specific runtime asset. Existing
 release assets are never overwritten.
 
+GitHub Actions verifies the signed manifest and local asset checksums, uploads assets to a draft,
+and confirms GitHub reports the same checksums before making the release public. If publication
+is interrupted during upload, the draft stays outside the stable OTA feed.
+
 The manifest declares minimum appliance/current-application versions, a schema revision range, and
 the required `expand-contract` migration policy. Downgrades are rejected. OTA-compatible migrations
 must expand first, keep the previous application usable, and contract only in a later release after

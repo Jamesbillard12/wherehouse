@@ -32,7 +32,7 @@ class ApplicationReleaseTests(unittest.TestCase):
         self.assertIn("git tag --points-at HEAD", workflow)
         self.assertIn("Materialize and verify release keys", workflow)
         self.assertIn("Remove materialized release keys", workflow)
-        self.assertIn("gh release upload", workflow)
+        self.assertIn("publish_release.py", workflow)
 
     def test_next_version_uses_semantic_order(self):
         with tempfile.TemporaryDirectory() as directory:
