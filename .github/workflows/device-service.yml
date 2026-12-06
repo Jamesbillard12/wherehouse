@@ -1,0 +1,28 @@
+name: Device service parity
+
+on:
+  pull_request:
+    paths:
+      - 'device-service/**'
+      - '.github/workflows/device-service.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-24.04-arm
+    defaults:
+      run:
+        working-directory: device-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.13
+      - run: uv run --locked ruff check && uv run --locked pytest
+      - name: Test the Python container on ARM64
+        run: |
+          trap 'docker compose down' EXIT
+          docker compose up --build --wait --wait-timeout 60
+          WHEREHOUSE_DEVICE_TEST_URL=http://127.0.0.1:5185 uv run --locked pytest tests/test_contract.py
