@@ -5,6 +5,8 @@ WhereHouse is a local-first household inventory platform. Read the [documentatio
 architecture/ADR documents before changing it. MVP user capabilities, MVP architectural foundations,
 and post-MVP implementations are distinct; do not turn future adapters into current product scope.
 
+For language conventions and package checks, follow the [programming conventions](docs/development/programming-conventions.md).
+
 ## Architecture rules
 
 - Scope new domain behavior to `Workspace`, pass workspace context explicitly to backend services, and
