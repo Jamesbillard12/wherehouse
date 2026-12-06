@@ -2,6 +2,7 @@ import pytest
 
 from device_service.brother_cutting import CutSettings
 from device_service.brother_raster import ROW_BYTES, encode_raster_job, raster_stock
+from device_service.label_layout import Label
 
 
 def test_default_cutting_commands_match_brother_reference():
@@ -15,16 +16,6 @@ def test_default_cutting_commands_match_brother_reference():
     )
     with pytest.raises(ValueError):
         CutSettings(every=256)
-
-
-def test_ipp_cut_options_stay_separate_from_raster():
-    assert CutSettings().ipp_options() == ("-o", "finishings=60", "-o", "CutMedia=EndOfPage")
-    assert CutSettings(0, True).ipp_options() == ("-o", "finishings=63", "-o", "CutMedia=EndOfJob")
-    assert CutSettings(0, False).ipp_options() == ("-o", "finishings=3", "-o", "CutMedia=None")
-    with pytest.raises(ValueError, match="raster"):
-        CutSettings(2).ipp_options()
-    with pytest.raises(ValueError, match="raster"):
-        CutSettings(1, False).ipp_options()
 
 
 @pytest.mark.parametrize(
@@ -68,12 +59,24 @@ def test_multi_label_job_repeats_controls_and_feeds_only_after_last_page():
 def test_print_socket_accepts_the_old_single_payload_and_a_bounded_batch():
     from device_service.appliance_printing import read_request
 
-    assert read_request(b'{"version":1,"operationId":"op","payload":"one"}\n') == ("op", ("one",))
+    assert read_request(b'{"version":1,"operationId":"op","payload":"one"}\n') == (
+        "op",
+        (Label("one"),),
+    )
     assert read_request(b'{"version":1,"operationId":"op","payloads":["one","two"]}\n') == (
         "op",
-        ("one", "two"),
+        (Label("one"), Label("two")),
     )
     with pytest.raises(ValueError):
         read_request(b'{"version":1,"operationId":"op","payloads":[]}\n')
     with pytest.raises(ValueError):
         read_request(b'{"version":1,"operationId":"op","payloads":["one",42]}\n')
+
+
+def test_print_socket_accepts_authoritative_label_text_and_preview():
+    from device_service.appliance_printing import read_request
+
+    fields = b'"version":1,"payload":"one","name":"Shelf A","code":"BIN-001"'
+    label = Label("one", "Shelf A", "BIN-001")
+    assert read_request(b'{"operationId":"op",' + fields + b"}\n") == ("op", (label,))
+    assert read_request(b'{"operation":"preview",' + fields + b"}\n") == (None, (label,))

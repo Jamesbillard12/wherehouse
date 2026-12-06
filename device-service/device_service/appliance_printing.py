@@ -1,4 +1,4 @@
-"""Serve one QR label request on the appliance's restricted print socket."""
+"""Serve label preview and print requests on the appliance's restricted socket."""
 
 import asyncio
 import json
@@ -7,44 +7,61 @@ import sqlite3
 from contextlib import suppress
 from pathlib import Path
 
-from .label_printing import MAX_LABELS, print_labels
+from .label_layout import Label
+from .label_printing import MAX_LABELS, preview_label, print_labels
 
 LEDGER = Path("/var/lib/wherehouse-label-print/submissions.sqlite3")
 
 
-def read_request(request: bytes) -> tuple[str, tuple[str, ...]]:
+def read_request(request: bytes) -> tuple[str | None, tuple[Label, ...]]:
     body = json.loads(request)
-    if not request.endswith(b"\n") or not isinstance(body, dict):
+    if not request.endswith(b"\n") or not isinstance(body, dict) or body.get("version") != 1:
         raise ValueError("Invalid print request")
-    if body.get("version") != 1 or not isinstance(body.get("operationId"), str):
-        raise ValueError("Invalid print request header")
+
     fields = set(body)
-    if fields == {"version", "operationId", "payload"} and isinstance(body["payload"], str):
-        return body["operationId"], (body["payload"],)
-    if fields == {"version", "operationId", "payloads"}:
-        payloads = body["payloads"]
-        if (
-            isinstance(payloads, list)
-            and 1 <= len(payloads) <= MAX_LABELS
-            and all(isinstance(value, str) for value in payloads)
-        ):
-            return body["operationId"], tuple(payloads)
+    label_fields = {"payload", "name", "code"}
+    if (
+        fields - label_fields in ({"version", "operationId"}, {"version", "operation"})
+        and label_fields.issubset(fields)
+        and all(isinstance(body[field], str) for field in label_fields)
+    ):
+        label = Label(body["payload"], body["name"], body["code"])
+        if body.get("operation") == "preview":
+            return None, (label,)
+        if isinstance(body.get("operationId"), str):
+            return body["operationId"], (label,)
+
+    operation_id = body.get("operationId")
+    if isinstance(operation_id, str):
+        if fields == {"version", "operationId", "payload"} and isinstance(body["payload"], str):
+            return operation_id, (Label(body["payload"]),)
+        if fields == {"version", "operationId", "payloads"}:
+            payloads = body["payloads"]
+            if (
+                isinstance(payloads, list)
+                and 1 <= len(payloads) <= MAX_LABELS
+                and all(isinstance(value, str) for value in payloads)
+            ):
+                return operation_id, tuple(Label(payload) for payload in payloads)
     raise ValueError("Invalid print request payload")
 
 
 async def serve(connection: socket.socket) -> None:
-    reader, writer = await asyncio.open_unix_connection(sock=connection, limit=4096)
+    reader, writer = await asyncio.open_unix_connection(sock=connection, limit=8192)
     try:
         try:
             async with asyncio.timeout(2):
                 request = await reader.readline()
-            operation_id, payloads = read_request(request)
+            operation_id, labels = read_request(request)
         except (TimeoutError, ValueError):
             result = {"status": "invalid"}
         else:
             # Once submitted, a browser disconnect must not interrupt the job or its record.
             try:
-                result = await print_labels(operation_id, payloads, LEDGER)
+                if operation_id is None:
+                    result = await preview_label(labels[0])
+                else:
+                    result = await print_labels(operation_id, labels, LEDGER)
             except (OSError, TimeoutError, ImportError, sqlite3.Error, ValueError):
                 result = {"status": "unavailable"}
 

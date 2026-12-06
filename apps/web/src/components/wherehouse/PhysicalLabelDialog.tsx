@@ -28,14 +28,14 @@ function PrintFeedback({ result }: { result: LabelPrintResult }) {
       const message = {
         unavailable: 'The Pi print service is unavailable.',
         offline: 'The configured label printer is offline or unavailable.',
-        not_configured: 'Set up the wherehouse-labels CUPS queue on the Pi.',
+        not_configured: 'Check the media settings for the wherehouse-labels CUPS queue on the Pi.',
       }[result.status]
       return (
         <StatusMessage tone="warning">
           <p>{message}</p>
           {result.devices.length > 0 ? <p>Seen on the network: {result.devices.join(', ')}.</p> : (
             result.discovery_available
-              ? <p>The Pi found no Brother QL-820NWB. Check its power and network connection.</p>
+              ? <p>The Pi found no network printers. Check the printer’s power and network connection.</p>
               : <p>The Pi could not complete printer discovery.</p>
           )}
         </StatusMessage>
@@ -44,12 +44,14 @@ function PrintFeedback({ result }: { result: LabelPrintResult }) {
   }
 }
 
-export function PhysicalLabelDialog({ code, error, name, onClose, onPrint, qrCode }: {
+export function PhysicalLabelDialog({ code, error, name, onClose, onPrint, printPreview, previewLoading = false, qrCode }: {
   code: string
   error?: string
   name: string
   onClose: () => void
   onPrint: () => Promise<LabelPrintResult>
+  printPreview?: string
+  previewLoading?: boolean
   qrCode: string
 }) {
   const busy = useRef(false)
@@ -81,11 +83,20 @@ export function PhysicalLabelDialog({ code, error, name, onClose, onPrint, qrCod
           <DialogTitle>Print QR label</DialogTitle>
           <DialogDescription>Send one QR label for {name} to the printer on your Pi.</DialogDescription>
         </DialogHeader>
-        <div className="item-label-print">
-          {qrCode ? <img alt={`QR code for ${code}`} src={qrCode} /> : error ? <p className="form-error" role="alert">{error}</p> : <div aria-label="Generating QR code" className="label-qr-loading" role="status" />}
-          <strong>{name}</strong>
-          <span>{code}</span>
-        </div>
+        {printPreview ? (
+          <div className="item-label-print item-label-print--media">
+            <img alt={`Print layout for ${name}, ${code}`} src={printPreview} />
+          </div>
+        ) : (
+          <div className="item-label-print">
+            {qrCode ? <img alt={`QR code for ${code}`} src={qrCode} /> : error ? <p className="form-error" role="alert">{error}</p> : <div aria-label="Generating QR code" className="label-qr-loading" role="status" />}
+            <strong>{name}</strong>
+            <span>{code}</span>
+            {qrCode && (previewLoading ? (
+              <p role="status">Loading the printer’s layout…</p>
+            ) : <p>Printer layout unavailable.</p>)}
+          </div>
+        )}
         {result || printError ? (
           <div className="px-4 pb-3">
             {result && <PrintFeedback result={result} />}
@@ -97,7 +108,7 @@ export function PhysicalLabelDialog({ code, error, name, onClose, onPrint, qrCod
             {queued ? 'Done' : 'Close'}
           </DialogClose>
           {!queued && (
-            <Button disabled={!qrCode || result?.status === 'conflict'} onClick={() => void submit()} pending={pending} size="lg">
+            <Button disabled={!qrCode || previewLoading || result?.status === 'conflict'} onClick={() => void submit()} pending={pending} size="lg">
               {!pending && <Printer aria-hidden="true" />}
               {pending ? 'Checking printer…' : 'Print QR label'}
             </Button>

@@ -13,6 +13,22 @@ describe('PhysicalLabelDialog', () => {
     expect(screen.getByRole('button', { name: 'Print QR label' })).toBeEnabled()
   })
 
+  it('displays the Pi’s print layout instead of the fallback QR image', () => {
+    render(<PhysicalLabelDialog
+      code="BIN-001"
+      name="Camping bin"
+      onClose={vi.fn()}
+      onPrint={vi.fn()}
+      printPreview="data:image/png;base64,layout"
+      qrCode="data:image/png;base64,qr"
+    />)
+
+    expect(screen.getByRole('img', { name: 'Print layout for Camping bin, BIN-001' }))
+      .toHaveAttribute('src', 'data:image/png;base64,layout')
+    expect(screen.queryByRole('img', { name: 'QR code for BIN-001' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Print QR label' })).toBeEnabled()
+  })
+
   it('announces generation errors and keeps printing unavailable', () => {
     render(<PhysicalLabelDialog code="BIN-001" error="The QR label could not be generated." name="Camping bin" onClose={vi.fn()} onPrint={vi.fn()} qrCode="" />)
 

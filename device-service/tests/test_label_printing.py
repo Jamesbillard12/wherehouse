@@ -5,9 +5,15 @@ import pytest
 
 from device_service import label_printing
 from device_service.discovery import ConnectionType, DiscoveredDevice
+from device_service.label_layout import Label, LabelMedia
+from device_service.print_capabilities import PrinterCapabilities
 
 PAYLOAD = "wherehouse://identify/v1/idn_" + "a" * 24
 OPERATION_ID = "ab" * 32
+LABEL = Label(PAYLOAD, "Shelf A", "BIN-000001")
+CAPABILITIES = PrinterCapabilities(
+    LabelMedia(175.75, 85.04), frozenset({3, 60, 63}), {60: "EndOfPage"}, True
+)
 READY_QUEUE = """printer wherehouse-labels is idle. enabled since now
 wherehouse-labels accepting requests since now
 device for wherehouse-labels: ipp://printer.local/ipp/print
@@ -19,16 +25,18 @@ def test_queue_probes_network_printer_before_accepting_jobs(monkeypatch, probe_r
     run = AsyncMock(side_effect=[(0, READY_QUEUE), probe_result])
     monkeypatch.setattr(label_printing, "command", run)
 
-    assert asyncio.run(label_printing.queue_readiness()) == "offline"
-    assert run.await_args.args[:4] == ("ipptool", "-q", "-T", "3")
+    assert asyncio.run(label_printing.queue_capabilities()) == ("offline", None)
+    assert run.await_args.args[:4] == ("ipptool", "-X", "-T", "3")
     assert run.await_args.args[4] == "ipp://printer.local/ipp/print"
 
 
 @pytest.mark.parametrize("readiness", ["offline", "not_configured"])
 def test_discovery_when_the_queue_cannot_print(monkeypatch, tmp_path, readiness):
-    monkeypatch.setattr(label_printing, "queue_readiness", AsyncMock(return_value=readiness))
+    monkeypatch.setattr(
+        label_printing, "queue_capabilities", AsyncMock(return_value=(readiness, None))
+    )
     renderer = Mock()
-    monkeypatch.setattr(label_printing, "render_label", renderer)
+    monkeypatch.setattr(label_printing, "render_pdf", renderer)
     devices = [
         DiscoveredDevice(
             "network", "Brother QL-820NWB", ConnectionType.Network, "Brother", "QL-820NWB"
@@ -38,7 +46,7 @@ def test_discovery_when_the_queue_cannot_print(monkeypatch, tmp_path, readiness)
     scan = AsyncMock(return_value=devices)
     monkeypatch.setattr(label_printing.CupsDiscoveryProvider, "discover", scan)
 
-    result = asyncio.run(label_printing.print_label(OPERATION_ID, PAYLOAD, tmp_path / "jobs.db"))
+    result = asyncio.run(label_printing.print_labels(OPERATION_ID, (LABEL,), tmp_path / "jobs.db"))
     assert result["status"] == readiness
     assert result["discoveryAvailable"]
     assert [device["id"] for device in result["devices"]] == ["network"]
@@ -47,9 +55,11 @@ def test_discovery_when_the_queue_cannot_print(monkeypatch, tmp_path, readiness)
 
 
 def test_retries_never_submit_twice(monkeypatch, tmp_path):
-    monkeypatch.setattr(label_printing, "queue_readiness", AsyncMock(return_value="ready"))
+    monkeypatch.setattr(
+        label_printing, "queue_capabilities", AsyncMock(return_value=("ready", CAPABILITIES))
+    )
     renderer = Mock()
-    monkeypatch.setattr(label_printing, "render_label", renderer)
+    monkeypatch.setattr(label_printing, "render_pdf", renderer)
     entered = asyncio.Event()
     finish = asyncio.Event()
 
@@ -63,20 +73,20 @@ def test_retries_never_submit_twice(monkeypatch, tmp_path):
     ledger = tmp_path / "jobs.db"
 
     async def run_prints():
-        first = asyncio.create_task(label_printing.print_label(OPERATION_ID, PAYLOAD, ledger))
+        first = asyncio.create_task(label_printing.print_labels(OPERATION_ID, (LABEL,), ledger))
         await asyncio.wait_for(entered.wait(), 1)
         try:
-            second = await label_printing.print_label(OPERATION_ID, PAYLOAD, ledger)
+            second = await label_printing.print_labels(OPERATION_ID, (LABEL,), ledger)
             assert second["status"] == "uncertain"
         finally:
             finish.set()
         assert (await first)["status"] == "queued"
-        return await label_printing.print_label(OPERATION_ID, PAYLOAD, ledger)
+        return await label_printing.print_labels(OPERATION_ID, (LABEL,), ledger)
 
     assert asyncio.run(run_prints()) == {"status": "queued", "jobId": "wherehouse-labels-208"}
-    assert asyncio.run(label_printing.print_label(OPERATION_ID, PAYLOAD[:-1] + "b", ledger)) == {
-        "status": "conflict"
-    }
+    assert asyncio.run(
+        label_printing.print_labels(OPERATION_ID, (Label(PAYLOAD[:-1] + "b"),), ledger)
+    ) == {"status": "conflict"}
     run.assert_awaited_once()
     assert run.await_args.args[:7] == (
         "lp",
@@ -87,18 +97,20 @@ def test_retries_never_submit_twice(monkeypatch, tmp_path):
         "-n",
         "1",
     )
-    assert renderer.call_args.args[0] == PAYLOAD
+    assert renderer.call_args.args[0] == (LABEL,)
 
 
 def test_uncertain_cups_outcome_is_never_replayed(monkeypatch, tmp_path):
-    monkeypatch.setattr(label_printing, "queue_readiness", AsyncMock(return_value="ready"))
-    monkeypatch.setattr(label_printing, "render_label", Mock())
+    monkeypatch.setattr(
+        label_printing, "queue_capabilities", AsyncMock(return_value=("ready", CAPABILITIES))
+    )
+    monkeypatch.setattr(label_printing, "render_pdf", Mock())
     run = AsyncMock(side_effect=TimeoutError)
     monkeypatch.setattr(label_printing, "command", run)
     ledger = tmp_path / "jobs.db"
 
     for _ in range(2):
-        assert asyncio.run(label_printing.print_label(OPERATION_ID, PAYLOAD, ledger)) == {
+        assert asyncio.run(label_printing.print_labels(OPERATION_ID, (LABEL,), ledger)) == {
             "status": "uncertain"
         }
     run.assert_awaited_once()
@@ -106,9 +118,9 @@ def test_uncertain_cups_outcome_is_never_replayed(monkeypatch, tmp_path):
 
 def test_rejects_arbitrary_print_payload(tmp_path):
     ledger = tmp_path / "jobs.db"
-    assert asyncio.run(label_printing.print_label(OPERATION_ID, "https://example.com", ledger)) == {
-        "status": "invalid"
-    }
+    assert asyncio.run(
+        label_printing.print_labels(OPERATION_ID, (Label("https://example.com"),), ledger)
+    ) == {"status": "invalid"}
     assert not ledger.exists()
 
 
@@ -128,12 +140,14 @@ def test_raw_queue_requires_same_printer_and_raw_network_protocol(monkeypatch, u
 
 
 def test_multi_label_pdf_requests_cut_after_each_page(monkeypatch, tmp_path):
-    monkeypatch.setattr(label_printing, "queue_readiness", AsyncMock(return_value="ready"))
+    monkeypatch.setattr(
+        label_printing, "queue_capabilities", AsyncMock(return_value=("ready", CAPABILITIES))
+    )
     render = Mock()
-    monkeypatch.setattr(label_printing, "render_labels", render)
+    monkeypatch.setattr(label_printing, "render_pdf", render)
     run = AsyncMock(return_value=(0, "request id is wherehouse-labels-209 (1 file)"))
     monkeypatch.setattr(label_printing, "command", run)
-    payloads = (PAYLOAD, PAYLOAD[:-1] + "b")
+    payloads = (LABEL, Label(PAYLOAD[:-1] + "b", "Shelf B", "BIN-000002"))
     result = asyncio.run(label_printing.print_labels(OPERATION_ID, payloads, tmp_path / "jobs.db"))
     assert result == {"status": "queued", "jobId": "wherehouse-labels-209"}
     assert render.call_args.args[0] == payloads
@@ -146,13 +160,15 @@ def test_raster_batch_submits_only_to_the_explicit_raw_queue(monkeypatch, tmp_pa
     monkeypatch.setenv("WHEREHOUSE_LABEL_RASTER_STOCK", "62x30-roll")
     monkeypatch.setenv("WHEREHOUSE_LABEL_CUT_EVERY", "2")
     monkeypatch.setenv("WHEREHOUSE_LABEL_CUT_AT_END", "0")
-    monkeypatch.setattr(label_printing, "queue_readiness", AsyncMock(return_value="ready"))
+    monkeypatch.setattr(
+        label_printing, "queue_capabilities", AsyncMock(return_value=("ready", CAPABILITIES))
+    )
     monkeypatch.setattr(label_printing, "raster_queue_ready", AsyncMock(side_effect=[False, True]))
     render = Mock()
     monkeypatch.setattr(label_printing, "render_raster_labels", render)
     run = AsyncMock(return_value=(0, "request id is wherehouse-labels-raster-210 (1 file)"))
     monkeypatch.setattr(label_printing, "command", run)
-    payloads = (PAYLOAD, PAYLOAD[:-1] + "b")
+    payloads = (LABEL, Label(PAYLOAD[:-1] + "b", "Shelf B", "BIN-000002"))
     ledger = tmp_path / "jobs.db"
 
     assert asyncio.run(label_printing.print_labels(OPERATION_ID, payloads, ledger)) == {
@@ -168,3 +184,37 @@ def test_raster_batch_submits_only_to_the_explicit_raw_queue(monkeypatch, tmp_pa
     assert run.await_args.args[-3:-1] == ("-o", "raw")
     assert run.await_args.args[-1].endswith(".raster")
     assert render.call_args.args[3].raster_commands() == bytes.fromhex("1b694d40 1b694102 1b694b00")
+
+
+def test_preview_uses_printable_media_without_submitting_a_job(monkeypatch):
+    monkeypatch.setattr(
+        label_printing, "queue_capabilities", AsyncMock(return_value=("ready", CAPABILITIES))
+    )
+    png = Mock(return_value=b"image")
+    monkeypatch.setattr(label_printing, "preview_png", png)
+    command = AsyncMock()
+    monkeypatch.setattr(label_printing, "command", command)
+
+    assert asyncio.run(label_printing.preview_label(LABEL)) == {
+        "status": "ready",
+        "png": "aW1hZ2U=",
+    }
+    png.assert_called_once_with(LABEL, CAPABILITIES.media)
+    command.assert_not_called()
+
+
+def test_generic_model_cannot_receive_brother_raster(monkeypatch, tmp_path):
+    monkeypatch.setenv("WHEREHOUSE_LABEL_RASTER_STOCK", "62x30-roll")
+    monkeypatch.setattr(
+        label_printing,
+        "queue_capabilities",
+        AsyncMock(return_value=("ready", PrinterCapabilities(CAPABILITIES.media))),
+    )
+    command = AsyncMock()
+    monkeypatch.setattr(label_printing, "command", command)
+
+    assert asyncio.run(label_printing.preview_label(LABEL)) == {"status": "unavailable"}
+    assert asyncio.run(
+        label_printing.print_labels(OPERATION_ID, (LABEL,), tmp_path / "jobs.db")
+    ) == {"status": "unavailable"}
+    command.assert_not_called()

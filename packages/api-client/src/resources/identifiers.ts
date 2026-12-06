@@ -13,6 +13,12 @@ export function activateIdentifier(token: string, identifierId: string): Promise
   return apiRequest(`/identifiers/${encodeURIComponent(identifierId)}/activate`, { method: 'POST', token })
 }
 
+export function previewIdentifierLabel(
+  token: string, workspaceId: string, publicId: string,
+): Promise<{ png: string | null }> {
+  return apiRequest(`/workspaces/${encodeURIComponent(workspaceId)}/identifiers/${encodeURIComponent(publicId)}/print-preview`, { token })
+}
+
 export function printIdentifierLabel(
   token: string, workspaceId: string, publicId: string, operationId: string,
 ): Promise<LabelPrintResult> {

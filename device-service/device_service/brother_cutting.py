@@ -1,4 +1,4 @@
-"""Cut settings for the Brother QL-820NWB's IPP and raster capabilities."""
+"""Cut settings for QR labels and the Brother raster protocol."""
 
 import os
 from dataclasses import dataclass
@@ -19,17 +19,6 @@ class CutSettings:
         if at_end not in {"0", "1"}:
             raise ValueError("Cut at end must be 0 or 1")
         return cls(int(os.environ.get("WHEREHOUSE_LABEL_CUT_EVERY", "1")), at_end == "1")
-
-    def ipp_options(self) -> tuple[str, ...]:
-        if self.every > 1 or (self.every and not self.at_end):
-            raise ValueError(
-                "Independent cut interval and end settings require a Brother raster queue"
-            )
-        if self.every == 1:
-            return "-o", "finishings=60", "-o", "CutMedia=EndOfPage"
-        if self.at_end:
-            return "-o", "finishings=63", "-o", "CutMedia=EndOfJob"
-        return "-o", "finishings=3", "-o", "CutMedia=None"
 
     def raster_commands(self) -> bytes:
         auto = bytes((0x1B, 0x69, 0x4D, 0x40 if self.every else 0))

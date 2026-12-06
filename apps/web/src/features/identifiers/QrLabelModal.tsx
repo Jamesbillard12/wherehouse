@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import {
   createIdentifier,
+  previewIdentifierLabel,
   printIdentifierLabel,
   type IdentifierTargetType,
   type PhysicalIdentifier,
@@ -21,6 +22,8 @@ export function QrLabelModal({ code, name, onClose, targetId, targetType, token 
   token: string
 }) {
   const [preview, setPreview] = useState<QrPreview>()
+  const [printPreview, setPrintPreview] = useState<string>()
+  const [previewLoading, setPreviewLoading] = useState(true)
   const [error, setError] = useState('')
   const operationId = useRef('')
 
@@ -28,9 +31,20 @@ export function QrLabelModal({ code, name, onClose, targetId, targetType, token 
     let active = true
     void createIdentifier(token, targetType, targetId, 'qr').then(async (identifier) => {
       const image = await QRCode.toDataURL(identifier.payload, { margin: 4, width: 420 })
-      if (active) setPreview({ identifier, image })
+      if (!active) return
+      setPreview({ identifier, image })
+      try {
+        const layout = await previewIdentifierLabel(token, identifier.workspace_id, identifier.public_id)
+        if (active && layout.png) setPrintPreview(`data:image/png;base64,${layout.png}`)
+      } catch {
+        if (active) setPrintPreview(undefined)
+      } finally {
+        if (active) setPreviewLoading(false)
+      }
     }).catch(() => {
-      if (active) setError('The QR label could not be generated. Close this dialog and try again.')
+      if (!active) return
+      setPreviewLoading(false)
+      setError('The QR label could not be generated. Close this dialog and try again.')
     })
     return () => { active = false }
   }, [targetId, targetType, token])
@@ -52,6 +66,8 @@ export function QrLabelModal({ code, name, onClose, targetId, targetType, token 
     name={name}
     onClose={onClose}
     onPrint={print}
+    printPreview={printPreview}
+    previewLoading={previewLoading}
     qrCode={preview?.image ?? ''}
   />
 }

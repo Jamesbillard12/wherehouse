@@ -24,7 +24,7 @@ async def test_printing_sends_canonical_qr_with_workspace_scoped_operation(monke
         payload_version=1,
         medium=IdentifierMedium.QR,
     )
-    resolve = AsyncMock(return_value=(identifier, None))
+    resolve = AsyncMock(return_value=(identifier, SimpleNamespace(name="Shelf A", code="BIN-000001")))
     monkeypatch.setattr(labels, "resolve_identifier", resolve)
     printer = AsyncMock()
     printer.submit.return_value = labels.LabelPrintResult("queued", job_id="wherehouse-labels-1")
@@ -38,7 +38,11 @@ async def test_printing_sends_canonical_qr_with_workspace_scoped_operation(monke
         assert result.job_id == "wherehouse-labels-1"
     resolve.assert_awaited_with(session, actor, "idn_canonical")
     assert printer.submit.await_args_list[0] == printer.submit.await_args_list[1]
-    assert printer.submit.await_args.args[1] == "wherehouse://identify/v1/idn_canonical"
+    expected = labels.LabelContent("wherehouse://identify/v1/idn_canonical", "Shelf A", "BIN-000001")
+    assert printer.submit.await_args.args[1] == expected
+    printer.preview.return_value = "png"
+    assert await labels.preview_identifier_label(session, actor, "idn_canonical", printer) == "png"
+    printer.preview.assert_awaited_once_with(expected)
 
     identifier.medium = IdentifierMedium.NFC
     with pytest.raises(InvalidIdentifierTransition):
@@ -59,6 +63,8 @@ async def test_paired_device_cannot_print_in_another_workspace(monkeypatch):
         return_value=labels.LabelPrintResult("offline", devices=("Brother QL-820NWB",))
     )
     monkeypatch.setattr(identifiers, "print_identifier_label", print_label)
+    preview_label = AsyncMock(return_value="png")
+    monkeypatch.setattr(identifiers, "preview_identifier_label", preview_label)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -74,3 +80,13 @@ async def test_paired_device_cannot_print_in_another_workspace(monkeypatch):
         assert response.json()["status"] == "offline"
         assert response.json()["devices"] == ["Brother QL-820NWB"]
         assert print_label.await_args.args[1].workspace_id == workspace
+
+        foreign_preview = f"/api/v1/workspaces/{uuid4()}/identifiers/idn_canonical/print-preview"
+        assert (await client.get(foreign_preview)).status_code == 403
+        preview_label.assert_not_awaited()
+        own_preview = f"/api/v1/workspaces/{workspace}/identifiers/idn_canonical/print-preview"
+        response = await client.get(own_preview)
+        assert response.status_code == 200
+        assert response.json() == {"png": "png"}
+        assert response.headers["cache-control"] == "no-store"
+        assert preview_label.await_args.args[1].workspace_id == workspace

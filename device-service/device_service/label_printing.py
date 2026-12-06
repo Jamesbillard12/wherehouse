@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import sqlite3
+from base64 import b64encode
 from contextlib import closing, suppress
 from hashlib import sha256
 from pathlib import Path
@@ -14,6 +15,8 @@ from .brother_cutting import CutSettings
 from .brother_raster import HEAD_DOTS, RasterStock, encode_raster_job, raster_stock
 from .cups import CupsDiscoveryProvider
 from .discovery import ConnectionType, DiscoveryUnavailable, device_payload
+from .label_layout import Label, LabelMedia, label_drawing, preview_png, render_pdf
+from .print_capabilities import PrinterCapabilities, ipp_attributes, printer_capabilities
 
 QUEUE = "wherehouse-labels"
 RASTER_QUEUE = "wherehouse-labels-raster"
@@ -43,50 +46,24 @@ async def command(*arguments: str, timeout: float) -> tuple[int, str]:
     return process.returncode, output.decode(errors="replace")
 
 
-def qr_drawing(payload: str):
-    # ReportLab is supplied by the appliance OS. Discovery has no rendering dependency.
-    from reportlab.graphics.barcode.qr import QrCodeWidget
-    from reportlab.graphics.shapes import Drawing
-    from reportlab.lib.units import mm
-
-    size = 22 * mm
-    image = Drawing(size, size)
-    image.add(QrCodeWidget(payload, barWidth=size, barHeight=size, barBorder=4))
-    return image
-
-
-def render_labels(payloads: tuple[str, ...], destination: Path) -> None:
-    from reportlab.graphics import renderPDF
-    from reportlab.pdfgen.canvas import Canvas
-
-    first_page = qr_drawing(payloads[0])
-    document = Canvas(str(destination), pagesize=(first_page.width, first_page.height))
-    document.setTitle("WhereHouse QR label")
-    for index, payload in enumerate(payloads):
-        renderPDF.draw(first_page if index == 0 else qr_drawing(payload), document, 0, 0)
-        document.showPage()
-    document.save()
-
-
-def render_label(payload: str, destination: Path) -> None:
-    render_labels((payload,), destination)
+def raster_media(stock: RasterStock) -> LabelMedia:
+    scale = 72 / 300
+    return LabelMedia(stock.printable_width * scale, stock.rows * scale)
 
 
 def render_raster_labels(
-    payloads: tuple[str, ...], destination: Path, stock: RasterStock, cutting: CutSettings
+    labels: tuple[Label, ...], destination: Path, stock: RasterStock, cutting: CutSettings
 ) -> None:
     from PIL import Image
     from reportlab.graphics import renderPM
 
+    media = raster_media(stock)
     pages = []
-    for payload in payloads:
-        qr = renderPM.drawToPIL(qr_drawing(payload), dpi=300).convert("L")
-        if qr.width > stock.printable_width or qr.height > stock.rows:
-            raise ValueError("The QR code does not fit the configured Brother stock")
-        qr = qr.point(lambda value: 255 if value < 128 else 0, mode="1")
+    for label in labels:
+        image = renderPM.drawToPIL(label_drawing(label, media), dpi=300).convert("L")
+        image = image.point(lambda value: 255 if value < 128 else 0, mode="1")
         page = Image.new("1", (HEAD_DOTS, stock.rows))
-        left = HEAD_DOTS - stock.right_margin - (stock.printable_width + qr.width) // 2
-        page.paste(qr, (left, (stock.rows - qr.height) // 2))
+        page.paste(image, (HEAD_DOTS - stock.right_margin - stock.printable_width, 0))
         pages.append(page.transpose(Image.Transpose.FLIP_LEFT_RIGHT).tobytes())
     destination.write_bytes(encode_raster_job(pages, stock, cutting))
 
@@ -96,30 +73,52 @@ def queue_uri(output: str, queue: str) -> str | None:
     return match.group(1) if match else None
 
 
-async def queue_readiness() -> str:
+async def queue_capabilities() -> tuple[str, PrinterCapabilities | None]:
     code, output = await command(
         "lpstat", "-h", CUPS_SOCKET, "-p", QUEUE, "-a", QUEUE, "-v", QUEUE, timeout=2
     )
     if code != 0:
         code, status = await command("lpstat", "-h", CUPS_SOCKET, "-r", timeout=2)
-        return "not_configured" if code == 0 and "scheduler is running" in status else "unavailable"
+        readiness = (
+            "not_configured" if code == 0 and "scheduler is running" in status else "unavailable"
+        )
+        return readiness, None
     if not re.search(
         rf"^printer {QUEUE} (?:is idle|is ready|now printing)\b", output, re.MULTILINE
-    ):
-        return "offline"
-    if not re.search(rf"^{QUEUE} accepting requests\b", output, re.MULTILINE):
-        return "offline"
+    ) or not re.search(rf"^{QUEUE} accepting requests\b", output, re.MULTILINE):
+        return "offline", None
     endpoint = queue_uri(output, QUEUE)
-    if endpoint is None:
-        return "not_configured"
-    uri = urlsplit(endpoint)
-    if uri.scheme not in {"ipp", "ipps"} or not uri.hostname or uri.username is not None:
-        return "not_configured"
-    try:
-        code, _ = await command("ipptool", "-q", "-T", "3", endpoint, str(READY_TEST), timeout=4)
-    except TimeoutError:
-        return "offline"
-    return "ready" if code == 0 else "offline"
+    uri = urlsplit(endpoint or "")
+    attributes = {}
+    if uri.scheme in {"ipp", "ipps"} and uri.hostname and uri.username is None:
+        try:
+            code, response = await command(
+                "ipptool", "-X", "-T", "3", endpoint, str(READY_TEST), timeout=4
+            )
+        except TimeoutError:
+            return "offline", None
+        if code != 0:
+            return "offline", None
+        attributes = ipp_attributes(response)
+    elif uri.scheme != "usb":
+        return "not_configured", None
+
+    # This is the local scheduler's read-only PPD URL. CUPS cups-files.conf
+    # permissions stay unchanged, and the service never opens printer config files.
+    code, ppd = await command(
+        "curl",
+        "-fsS",
+        "--unix-socket",
+        CUPS_SOCKET,
+        f"http://localhost/printers/{QUEUE}.ppd",
+        timeout=2,
+    )
+    capabilities = printer_capabilities(ppd if code == 0 else "", attributes)
+    if capabilities.media is None and not (
+        capabilities.brother_raster and os.environ.get("WHEREHOUSE_LABEL_RASTER_STOCK")
+    ):
+        return "not_configured", None
+    return "ready", capabilities
 
 
 async def raster_queue_ready() -> bool:
@@ -166,24 +165,46 @@ async def discovery_result(status: str) -> dict:
             device_payload(device)
             for device in devices
             if device.connection_type is ConnectionType.Network
-            and device.manufacturer == "Brother"
-            and device.model in {"QL-820NWB", "QL-820NWBC"}
         ],
     }
 
 
-async def print_label(operation_id: str, payload: str, ledger: Path) -> dict:
-    return await print_labels(operation_id, (payload,), ledger)
+def valid_label(label: Label) -> bool:
+    return (
+        QR_PAYLOAD.fullmatch(label.payload) is not None
+        and len(label.name) <= 300
+        and len(label.code) <= 100
+    )
 
 
-async def print_labels(operation_id: str, payloads: tuple[str, ...], ledger: Path) -> dict:
+async def preview_label(label: Label) -> dict:
+    if not valid_label(label):
+        return {"status": "invalid"}
+    readiness, capabilities = await queue_capabilities()
+    if capabilities is None:
+        return {"status": readiness}
+    stock_name = os.environ.get("WHEREHOUSE_LABEL_RASTER_STOCK")
+    if stock_name:
+        if not capabilities.brother_raster or not await raster_queue_ready():
+            return {"status": "unavailable"}
+        media = raster_media(raster_stock(stock_name))
+    else:
+        media = capabilities.media
+    if media is None:
+        return {"status": "not_configured"}
+    return {"status": "ready", "png": b64encode(preview_png(label, media)).decode("ascii")}
+
+
+async def print_labels(operation_id: str, labels: tuple[Label, ...], ledger: Path) -> dict:
     if (
         not OPERATION_ID.fullmatch(operation_id)
-        or not 1 <= len(payloads) <= MAX_LABELS
-        or not all(QR_PAYLOAD.fullmatch(payload) for payload in payloads)
+        or not 1 <= len(labels) <= MAX_LABELS
+        or not all(valid_label(label) for label in labels)
     ):
         return {"status": "invalid"}
-    fingerprint = sha256("\n".join(payloads).encode()).hexdigest()
+    # All metadata is re-resolved on every retry. Keep the original operation
+    # fingerprint so retries across label edits or host upgrades cannot resubmit.
+    fingerprint = sha256("\n".join(label.payload for label in labels).encode()).hexdigest()
     with closing(sqlite3.connect(ledger, timeout=0.25)) as db:
         with db:
             db.execute(
@@ -194,30 +215,29 @@ async def print_labels(operation_id: str, payloads: tuple[str, ...], ledger: Pat
             return result
 
         try:
-            readiness = await queue_readiness()
+            readiness, capabilities = await queue_capabilities()
         except (OSError, TimeoutError):
-            readiness = "unavailable"
-        if readiness != "ready":
+            readiness, capabilities = "unavailable", None
+        if capabilities is None:
             return await discovery_result(readiness)
 
         cutting = CutSettings.from_environment()
         stock_name = os.environ.get("WHEREHOUSE_LABEL_RASTER_STOCK")
         with TemporaryDirectory() as directory:
             if stock_name:
-                if not await raster_queue_ready():
+                if not capabilities.brother_raster or not await raster_queue_ready():
                     return {"status": "unavailable"}
                 queue = RASTER_QUEUE
                 options = ("-o", "raw")
                 path = Path(directory) / "labels.raster"
-                render_raster_labels(payloads, path, raster_stock(stock_name), cutting)
+                render_raster_labels(labels, path, raster_stock(stock_name), cutting)
             else:
                 queue = QUEUE
-                options = ("-o", "print-scaling=none", *cutting.ipp_options())
+                if capabilities.media is None:
+                    return {"status": "not_configured"}
+                options = ("-o", "print-scaling=none", *capabilities.cut_options(cutting))
                 path = Path(directory) / "label.pdf"
-                if len(payloads) == 1:
-                    render_label(payloads[0], path)
-                else:
-                    render_labels(payloads, path)
+                render_pdf(labels, capabilities.media, path)
             with db:
                 claimed = db.execute(
                     "INSERT OR IGNORE INTO submissions(operation_id, fingerprint) VALUES (?, ?)",

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -19,7 +19,11 @@ from app.application.identifiers.capabilities import (
     resolve_identifier,
     revoke_identifier,
 )
-from app.application.printing.labels import LabelPrintResult, print_identifier_label
+from app.application.printing.labels import (
+    LabelPrintResult,
+    preview_identifier_label,
+    print_identifier_label,
+)
 from app.core.config import get_settings
 from app.infrastructure.label_printer import ApplianceLabelPrinter
 from app.models import Container, Item, PhysicalIdentifier
@@ -34,10 +38,10 @@ class LabelPrintRequest(BaseModel):
     operation_id: UUID
 
 
-def actor_for(principal) -> ActorContext:
+def actor_for(principal, workspace_id: UUID | None = None) -> ActorContext:
     return ActorContext(
         user_id=principal.user.id, client=principal.method, device_id=principal.device_id,
-        workspace_id=None,
+        workspace_id=workspace_id,
     )
 
 
@@ -92,6 +96,26 @@ async def resolve(public_id: str, principal: PrincipalDep, session: SessionDep):
     return {"identifier": identifier_read(identifier), "item": target if isinstance(target, Item) else None, "container": target if isinstance(target, Container) else None}
 
 
+@router.get("/workspaces/{workspace_id}/identifiers/{public_id}/print-preview")
+async def print_preview(
+    workspace_id: UUID,
+    public_id: str,
+    response: Response,
+    principal: PrincipalDep,
+    session: SessionDep,
+) -> dict[str, str | None]:
+    await require_workspace_access(workspace_id, principal, session)
+    printer = ApplianceLabelPrinter(get_settings().label_print_socket)
+    try:
+        png = await preview_identifier_label(
+            session, actor_for(principal, workspace_id), public_id, printer
+        )
+    except (IdentifierAccessDenied, IdentifierNotFound, InvalidIdentifierTransition) as error:
+        raise map_identifier_error(error) from error
+    response.headers["Cache-Control"] = "no-store"
+    return {"png": png}
+
+
 @router.post("/workspaces/{workspace_id}/identifiers/{public_id}/print")
 async def print_label(
     workspace_id: UUID,
@@ -101,12 +125,7 @@ async def print_label(
     session: SessionDep,
 ) -> LabelPrintResult:
     await require_workspace_access(workspace_id, principal, session)
-    actor = ActorContext(
-        user_id=principal.user.id,
-        client=principal.method,
-        device_id=principal.device_id,
-        workspace_id=workspace_id,
-    )
+    actor = actor_for(principal, workspace_id)
     printer = ApplianceLabelPrinter(get_settings().label_print_socket)
     try:
         return await print_identifier_label(session, actor, public_id, payload.operation_id, printer)
