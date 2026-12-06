@@ -57,7 +57,7 @@ class ApplicationReleaseTests(unittest.TestCase):
 
     def test_release_jobs_use_the_selected_source(self):
         workflow = (ROOT / ".github/workflows/application-release.yml").read_text()
-        images = (ROOT / ".github/workflows/pi-image-build.yml").read_text()
+        images = (ROOT / ".github/actions/build-pi-image/action.yml").read_text()
         self.assertEqual(2, workflow.count("source: ${{ needs.prepare.outputs.source }}"))
         self.assertIn("ref: ${{ needs.prepare.outputs.source }}", workflow)
         self.assertIn("ref: ${{ inputs.source }}", images)

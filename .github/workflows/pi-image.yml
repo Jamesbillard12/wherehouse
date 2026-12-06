@@ -14,12 +14,25 @@ on:
 
 jobs:
   build:
+    runs-on: ubuntu-24.04-arm
+    environment: appliance-release
     permissions:
       contents: read
-    uses: ./.github/workflows/pi-image-build.yml
-    with:
-      source: ${{ inputs.publish && format('refs/tags/v{0}', inputs.version) || github.sha }}
-      version: ${{ inputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [pi4, pi5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-pi-image
+        env:
+          RELEASE_PUBLIC_KEY_PEM: ${{ secrets.WHEREHOUSE_RELEASE_PUBLIC_KEY_PEM }}
+        with:
+          source: ${{ inputs.publish && format('refs/tags/v{0}', inputs.version) || github.sha }}
+          version: ${{ inputs.version }}
+          model: ${{ matrix.model }}
 
   publish:
     if: ${{ inputs.publish }}

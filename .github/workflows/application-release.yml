@@ -21,7 +21,7 @@ on:
       publish:
         description: Publish to the stable OTA feed after verification
         type: boolean
-        default: true
+        default: false
 
 concurrency:
   group: appliance-release
@@ -168,10 +168,25 @@ jobs:
   pi-images:
     needs: prepare
     if: needs.prepare.outputs.include_images == 'true'
-    uses: ./.github/workflows/pi-image-build.yml
-    with:
-      source: ${{ needs.prepare.outputs.source }}
-      version: ${{ needs.prepare.outputs.version }}
+    runs-on: ubuntu-24.04-arm
+    environment: appliance-release
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [pi4, pi5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-pi-image
+        env:
+          RELEASE_PUBLIC_KEY_PEM: ${{ secrets.WHEREHOUSE_RELEASE_PUBLIC_KEY_PEM }}
+        with:
+          source: ${{ needs.prepare.outputs.source }}
+          version: ${{ needs.prepare.outputs.version }}
+          model: ${{ matrix.model }}
 
   finalize:
     needs: [prepare, device-smoke, ota, pi-images]
