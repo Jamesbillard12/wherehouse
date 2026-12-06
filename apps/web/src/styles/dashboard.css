@@ -101,8 +101,49 @@
 .backup-destination-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
 .backup-storage-usage { display: grid; gap: 0.4rem; font-size: 0.85rem; color: var(--muted-text); }
 .backup-storage-usage meter { width: 100%; height: 0.75rem; }
-.settings-card .backup-schedule-target { display: flex; align-items: center; gap: 0.55rem; }
-.settings-card .backup-schedule-target input { min-height: 0; accent-color: var(--action); }
+.backup-schedule-card > h3 { margin: 0; font-weight: 650; }
+.backup-schedule-form, .backup-schedule-controls { display: grid; min-width: 0; gap: 1rem; }
+.backup-schedule-fields, .backup-schedule-destination-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 0.65rem;
+  max-width: 32rem;
+}
+.backup-schedule-fields { align-items: start; }
+.backup-schedule-fields:has(> :only-child) { max-width: 15.5rem; }
+.backup-schedule-fields label { margin: 0; }
+.backup-schedule-fields .backup-schedule-field { width: 100%; min-height: 2.625rem; }
+.backup-schedule-controls > .backup-schedule-hint:first-of-type { margin-top: -0.45rem; }
+.backup-schedule-destinations { display: grid; min-width: 0; gap: 0.5rem; }
+.backup-schedule-destinations legend { margin-bottom: 0.5rem; font-size: 0.75rem; font-weight: 700; }
+.backup-schedule-destination-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.settings-card .backup-schedule-target {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 2.625rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.55rem 0.7rem;
+  cursor: pointer;
+}
+.settings-card .backup-schedule-target:has(input:checked) { border-color: #c7d2fe; background: #eef2ff; }
+.settings-card .backup-schedule-target:has(input:disabled) { color: var(--muted-text); cursor: default; }
+.settings-card .backup-schedule-target input {
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--action);
+}
+.backup-schedule-hint { margin: 0; color: var(--muted-text); font-size: 0.8rem; }
+.backup-schedule-footer, .backup-schedule-save { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+.backup-schedule-footer { justify-content: space-between; border-top: 1px solid var(--line); padding-top: 1rem; }
+.backup-schedule-next { display: grid; gap: 0.15rem; font-size: 0.875rem; }
+.backup-schedule-next time { font-weight: 600; }
+.backup-schedule-saved { color: #167443; font-size: 0.8rem; font-weight: 600; }
 .backup-restore-card { margin-top: 1.25rem; }
 .add-workspace-form { margin-bottom: 1rem; }
 .add-workspace-form .primary-button { justify-self: start; }

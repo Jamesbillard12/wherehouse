@@ -29,5 +29,27 @@ it('saves a daily local schedule with scheduled Dropbox uploads off by default',
   expect(saveBackupSchedule).toHaveBeenCalledWith('owner-session', expect.objectContaining({
     frequency: 'daily', time: '02:00', destinations: ['local'],
   }))
-  expect(await screen.findByText(/Next run:/)).toBeInTheDocument()
+  expect(await screen.findByText('Next run')).toBeInTheDocument()
+  expect(screen.getByText('Schedule saved')).toHaveAttribute('role', 'status')
+})
+
+it('groups weekly controls and shows the saved run in its local time zone', async () => {
+  vi.mocked(getBackupSchedule).mockResolvedValue({
+    ...off,
+    frequency: 'weekly',
+    timeZone: 'America/Los_Angeles',
+    nextRunAt: '2026-12-07T10:00:00Z',
+  })
+  render(<BackupScheduleCard token="owner-session" dropboxConnected={false} />)
+
+  const card = await screen.findByRole('region', { name: 'Backup schedule' })
+  expect(screen.getByRole('combobox', { name: 'Day' })).toHaveTextContent('Sunday')
+  expect(screen.getByLabelText('Time')).toHaveValue('02:00')
+  expect(screen.getByRole('group', { name: 'Destinations' })).toContainElement(
+    screen.getByRole('checkbox', { name: 'Local storage' }),
+  )
+  expect(screen.getByRole('checkbox', { name: 'Dropbox' })).toBeDisabled()
+  expect(screen.getByText('Pacific Time')).toBeInTheDocument()
+  expect(card.querySelector('time')).toHaveAttribute('datetime', '2026-12-07T10:00:00Z')
+  expect(card.querySelector('time')).toHaveTextContent('2:00 AM PST')
 })

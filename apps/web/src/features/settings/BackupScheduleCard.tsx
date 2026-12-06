@@ -24,8 +24,14 @@ const destinations = [
 
 function formatRun(timestamp: string, zone: string) {
   return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: zone,
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    timeZone: zone, timeZoneName: 'short',
   }).format(new Date(timestamp))
+}
+
+function timeZoneLabel(zone: string) {
+  return new Intl.DateTimeFormat(undefined, { timeZone: zone, timeZoneName: 'longGeneric' })
+    .formatToParts().find(part => part.type === 'timeZoneName')?.value ?? zone
 }
 
 function editable(schedule: BackupSchedule): BackupScheduleSettings {
@@ -34,8 +40,10 @@ function editable(schedule: BackupSchedule): BackupScheduleSettings {
 }
 
 export function BackupScheduleCard({ token, dropboxConnected }: { token: string; dropboxConnected: boolean }) {
+  const titleId = useId()
   const frequencyId = useId()
   const weekdayId = useId()
+  const timeId = useId()
   const [schedule, setSchedule] = useState<BackupSchedule | null>()
   const [form, setForm] = useState<BackupScheduleSettings>()
   const [loadingError, setLoadingError] = useState<string | null>(null)
@@ -98,54 +106,75 @@ export function BackupScheduleCard({ token, dropboxConnected }: { token: string;
   }
 
   return (
-    <section className="settings-card mb-5">
-      <h3>Backup schedule</h3>
-      <form className="grid gap-4" onSubmit={event => void save(event, form)}>
-        <fieldset disabled={saving} className="grid gap-4">
-          <div className="grid gap-2">
-            <label htmlFor={frequencyId}>Frequency</label>
-            <Select items={frequencies} value={form.frequency}
-              onValueChange={value => { if (value) change({ frequency: value }) }}>
-              <SelectTrigger id={frequencyId}><SelectValue /></SelectTrigger>
-              <SelectContent>{frequencies.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
-            </Select>
+    <section aria-labelledby={titleId} className="settings-card backup-schedule-card mb-5">
+      <h3 id={titleId}>Backup schedule</h3>
+      <form className="backup-schedule-form" onSubmit={event => void save(event, form)}>
+        <fieldset disabled={saving} className="backup-schedule-controls">
+          <div className="backup-schedule-fields">
+            <div className="grid gap-1.5">
+              <label htmlFor={frequencyId}>Frequency</label>
+              <Select items={frequencies} value={form.frequency}
+                onValueChange={value => { if (value) change({ frequency: value }) }}>
+                <SelectTrigger id={frequencyId} className="backup-schedule-field"><SelectValue /></SelectTrigger>
+                <SelectContent>{frequencies.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            {form.frequency === 'weekly' ? <div className="grid gap-1.5">
+              <label htmlFor={weekdayId}>Day</label>
+              <Select items={weekdays} value={form.weekday}
+                onValueChange={value => { if (value !== null) change({ weekday: value }) }}>
+                <SelectTrigger id={weekdayId} className="backup-schedule-field"><SelectValue /></SelectTrigger>
+                <SelectContent>{weekdays.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
+              </Select>
+            </div> : null}
+            {form.frequency !== 'off' && <div className="grid gap-1.5">
+              <label htmlFor={timeId}>Time</label>
+              <Input id={timeId} className="backup-schedule-field" type="time" value={form.time} required
+                onChange={event => change({ time: event.target.value })} />
+            </div>}
           </div>
-          {form.frequency !== 'off' ? (
+          {form.frequency !== 'off' && (
             <>
-              {form.frequency === 'weekly' ? <div className="grid gap-2">
-                <label htmlFor={weekdayId}>Day</label>
-                <Select items={weekdays} value={form.weekday}
-                  onValueChange={value => { if (value !== null) change({ weekday: value }) }}>
-                  <SelectTrigger id={weekdayId}><SelectValue /></SelectTrigger>
-                  <SelectContent>{weekdays.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
-                </Select>
-              </div> : null}
-              <label>Time ({form.timeZone})
-                <Input type="time" value={form.time} required onChange={event => change({ time: event.target.value })} />
-              </label>
-              <fieldset className="grid gap-1">
-                <legend className="mb-1 text-sm font-semibold">Destinations</legend>
-                {destinations.map(destination => (
-                  <label className="backup-schedule-target" key={destination.value}>
-                    <input type="checkbox" checked={form.destinations.includes(destination.value)}
-                      disabled={destination.value === 'dropbox' && !dropboxConnected && !form.destinations.includes('dropbox')}
-                      onChange={event => change({ destinations: event.target.checked
-                        ? [...form.destinations, destination.value]
-                        : form.destinations.filter(value => value !== destination.value) })} />
-                    {destination.label}
-                  </label>
-                ))}
+              <p className="backup-schedule-hint">{timeZoneLabel(form.timeZone)}</p>
+              <fieldset className="backup-schedule-destinations">
+                <legend>Destinations</legend>
+                <div className="backup-schedule-destination-grid">
+                  {destinations.map(destination => {
+                    const checked = form.destinations.includes(destination.value)
+                    const unavailable = destination.value === 'dropbox' && !dropboxConnected
+                    return (
+                      <label className="backup-schedule-target" key={destination.value}>
+                        <input type="checkbox" checked={checked} disabled={unavailable && !checked}
+                          onChange={event => change({ destinations: event.target.checked
+                            ? [...form.destinations, destination.value]
+                            : form.destinations.filter(value => value !== destination.value) })} />
+                        <span>{destination.label}</span>
+                      </label>
+                    )
+                  })}
+                </div>
+                {!dropboxConnected && <p className="backup-schedule-hint">Connect Dropbox above to schedule uploads.</p>}
               </fieldset>
-              <p className="muted text-sm">Keeps seven verified scheduled backups per destination. WhereHouse may briefly disconnect while creating a snapshot.</p>
+              <p className="backup-schedule-hint">Keeps seven verified scheduled backups per destination. WhereHouse may briefly disconnect while taking a snapshot.</p>
             </>
-          ) : null}
+          )}
         </fieldset>
-        <Button className="justify-self-start" type="submit" pending={saving}
-          disabled={schedule.phase === 'running' || (form.frequency !== 'off' && !form.destinations.length)}>Save schedule</Button>
+        <div className="backup-schedule-footer">
+          <div className="backup-schedule-next">
+            {schedule.phase === 'running' ? <p role="status">Scheduled backup is running.</p>
+              : schedule.nextRunAt ? <>
+                <span className="backup-schedule-hint">Next run</span>
+                <time dateTime={schedule.nextRunAt}>{formatRun(schedule.nextRunAt, schedule.timeZone)}</time>
+              </> : <p className="backup-schedule-hint">Scheduled backups are off.</p>}
+          </div>
+          <div className="backup-schedule-save">
+            {saved && <span role="status" className="backup-schedule-saved">Schedule saved</span>}
+            <Button type="submit" size="lg" pending={saving}
+              disabled={schedule.phase === 'running' || (form.frequency !== 'off' && !form.destinations.length)}>Save schedule</Button>
+          </div>
+        </div>
       </form>
-      {schedule.phase === 'running' && <StatusMessage>Scheduled backup is running.</StatusMessage>}
-      {schedule.nextRunAt && <p>Next run: {formatRun(schedule.nextRunAt, schedule.timeZone)} · {schedule.timeZone}</p>}
-      {schedule.lastRunAt && <p>Last run: {formatRun(schedule.lastRunAt, schedule.timeZone)}</p>}
+      {schedule.lastRunAt && <p className="backup-schedule-hint">Last run {formatRun(schedule.lastRunAt, schedule.timeZone)}</p>}
       {destinations.map(({ value, label }) => {
         const result = schedule.results[value]
         if (!result) return null
@@ -157,7 +186,6 @@ export function BackupScheduleCard({ token, dropboxConnected }: { token: string;
       {schedule.dropboxNeedsApproval && schedule.frequency !== 'off' && (
         <StatusMessage tone="warning">Scheduled Dropbox uploads are paused. Review and save this schedule to approve the current connection.</StatusMessage>
       )}
-      {saved && <StatusMessage tone="success">Backup schedule saved.</StatusMessage>}
       {error && <StatusMessage tone="error">{error}</StatusMessage>}
     </section>
   )
