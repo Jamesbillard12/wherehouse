@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.application.backups.errors import BackupProviderError
-from app.application.backups.models import ARTIFACT_SUFFIX, StoredBackup
+from app.application.backups.models import ARTIFACT_SUFFIX, StorageCapacity, StoredBackup
 
 
 class LocalBackupProvider:
@@ -14,6 +14,14 @@ class LocalBackupProvider:
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser().resolve()
+
+    def storage_capacity(self) -> StorageCapacity | None:
+        try:
+            self._require_root()
+            usage = shutil.disk_usage(self.root)
+        except (BackupProviderError, OSError):
+            return None
+        return StorageCapacity(usage.total, usage.used, usage.free)
 
     def _require_root(self) -> None:
         if not self.root.is_dir():

@@ -226,6 +226,7 @@ set -- run --rm --privileged --platform linux/arm64 \
   -e "WHEREHOUSE_SSH_MODE=$ssh_mode" \
   -e "WHEREHOUSE_IMAGE_PROFILE=$image_profile" \
   -e "WHEREHOUSE_UPDATE_MODE=$update_mode" \
+  -e "WHEREHOUSE_DROPBOX_APP_KEY=${WHEREHOUSE_DROPBOX_APP_KEY:-}" \
   -v "$repository:/workspace" \
   -v "$output:/output" \
   -v "$docker_socket:/var/run/docker.sock" \

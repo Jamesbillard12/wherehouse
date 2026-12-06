@@ -89,3 +89,24 @@ Format version 1 is not encrypted. Encryption remains a provider-neutral envelop
 completed artifact, before storage and after retrieval, but no support is claimed until key recovery,
 wrong-passphrase, and corruption behavior are implemented with an established cryptographic library.
 Until then, protect artifacts as sensitive household data using destination access controls.
+
+### Owner setup
+
+The storage controller accepts one owner-authorized setup request and persists its phase before
+copying the data. First run and Settings use the same host operation, and the browser follows
+storage status across the service restart. Resuming an already prepared drive requires both its
+hardware identity and its filesystem UUID. Database and backup data are carried by appliance
+mounts and the controller validates those mounts before opening a migration.
+
+The Dropbox adapter supports PKCE authorization with a one-time code entered in the owner’s
+WhereHouse session. The appliance needs the public publisher app key, and the account refresh
+token stays on the appliance.
+
+
+### Backup scheduling
+
+The Pi's lifecycle controller persists an owner-authorized schedule and runs one catch-up job
+after downtime. It coordinates scheduled snapshots with storage moves, updates, and manual
+backup jobs. One verified artifact can serve both destinations. Retention tracks which
+scheduled artifacts were verified and only removes older scheduled copies after successful
+verification at the destination. Dropbox scheduling is tied to the approved account connection.

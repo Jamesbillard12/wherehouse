@@ -1,4 +1,5 @@
 import asyncio
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -16,12 +17,16 @@ from app.schemas.printers import PrinterDiscoveryRead
 router = APIRouter()
 
 
-@router.get("/system/printers/discovery")
-async def discover_printers(principal: PrincipalDep, session: SessionDep) -> PrinterDiscoveryRead:
+async def require_printer_owner(principal: PrincipalDep, session: SessionDep) -> None:
     if principal.device_workspace_id is not None:
         await require_workspace_access(principal.device_workspace_id, principal, session, owner=True)
     else:
         await require_instance_owner(principal, session)
+
+
+@router.get("/system/printers/discovery")
+async def discover_printers(principal: PrincipalDep, session: SessionDep) -> PrinterDiscoveryRead:
+    await require_printer_owner(principal, session)
     try:
         payload = await read_printer_discovery(get_settings().printer_discovery_socket)
         if payload.get("status") == "timeout":
@@ -98,10 +103,28 @@ async def require_appliance_owner(principal: PrincipalDep, session: SessionDep) 
     await require_instance_owner(principal, session)
 
 
+class PrinterSelectionRequest(BaseModel):
+    printer_id: str = Field(min_length=1, max_length=133)
+
+
+class BackupScheduleRequest(BaseModel):
+    frequency: Literal["off", "daily", "weekly"]
+    time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    timeZone: str = Field(min_length=1, max_length=128)
+    weekday: int = Field(ge=0, le=6)
+    destinations: list[Literal["local", "dropbox"]] = Field(max_length=2)
+
+
 class PrepareStorageRequest(BaseModel):
     device_id: str = Field(min_length=1, max_length=128)
     expected_device_id: str = Field(min_length=1, max_length=128)
     confirmation: str = Field(max_length=64)
+
+
+class SetupStorageRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=128)
+    filesystem_uuid: str | None = Field(default=None, min_length=4, max_length=64)
+    confirmation: str = Field(default="", max_length=64)
 
 
 class MigrateStorageRequest(BaseModel):
@@ -156,9 +179,54 @@ async def set_update_policy(body: UpdatePolicyRequest, principal: PrincipalDep, 
     return await appliance_request("update_policy.set", {"policy": body.policy})
 
 
+@router.get("/system/printers/options")
+async def printer_options(principal: PrincipalDep, session: SessionDep) -> dict:
+    await require_printer_owner(principal, session)
+    return await appliance_request("printer.options")
+
+
+@router.put("/system/printers/selection")
+async def select_printer(body: PrinterSelectionRequest, principal: PrincipalDep, session: SessionDep) -> dict:
+    await require_printer_owner(principal, session)
+    return await appliance_request("printer.select", {"printerId": body.printer_id})
+
+
+@router.get("/system/backup-schedule")
+async def backup_schedule(principal: PrincipalDep, session: SessionDep) -> dict | None:
+    await require_instance_owner(principal, session)
+    if not get_settings().storage_management_enabled:
+        return None
+    try:
+        return await appliance_request("backup.schedule")
+    except HTTPException as exc:
+        if exc.detail == "Unsupported operation":
+            raise HTTPException(status_code=503, detail="Update the appliance controller to schedule backups") from exc
+        raise
+
+
+@router.put("/system/backup-schedule")
+async def set_backup_schedule(
+    body: BackupScheduleRequest, principal: PrincipalDep, session: SessionDep
+) -> dict:
+    await require_instance_owner(principal, session)
+    if not get_settings().storage_management_enabled:
+        raise HTTPException(status_code=404, detail="Appliance backup scheduling is unavailable")
+    return await appliance_request("backup.schedule.set", body.model_dump())
+
+
 @router.get("/system/storage")
 async def storage_status(principal: PrincipalDep) -> dict:
     return await appliance_request("storage.status")
+
+
+@router.post("/system/storage/setup", status_code=202)
+async def setup_storage(body: SetupStorageRequest, principal: PrincipalDep, session: SessionDep) -> dict:
+    await require_appliance_owner(principal, session)
+    await appliance_request("storage.setup", {
+        "deviceId": body.device_id, "filesystemUuid": body.filesystem_uuid,
+        "confirmation": body.confirmation,
+    })
+    return {"accepted": True}
 
 
 @router.post("/system/storage/prepare")

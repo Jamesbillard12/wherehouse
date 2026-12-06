@@ -10,8 +10,6 @@ import {
   getAutomaticUpdatePolicy,
   setAutomaticUpdatePolicy,
   getStorageStatus,
-  prepareStorage,
-  migrateStorage,
   enableNetworkStorage,
   disableNetworkStorage,
   getRemoteAdministrationStatus,
@@ -41,6 +39,7 @@ import {
   Info,
   Laptop,
   Palette,
+  Printer,
   Shield,
   RefreshCw,
   Smartphone,
@@ -49,6 +48,7 @@ import QRCode from "qrcode";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
@@ -59,12 +59,18 @@ import { formatDate } from "../../shared/utils/date";
 import { message } from "../../shared/utils/errors";
 import type { SettingsSection } from "../../shared/utils/navigation";
 
+import { ExternalDriveSetup, useExternalDriveSetup } from "../storage/ExternalDriveSetup";
+import { BackupScheduleCard } from "./BackupScheduleCard";
+import { DropboxConnectDialog } from "./DropboxConnectDialog";
+import { PrinterSettings } from "./PrinterSettings";
+
 const sections: { id: SettingsSection; label: string; icon: typeof House }[] = [
   { id: "account", label: "Account", icon: CircleUserRound },
   { id: "workspaces", label: "Households", icon: House },
   { id: "storage", label: "Storage", icon: HardDrive },
   { id: "network-storage", label: "Network Storage", icon: Network },
   { id: "backups", label: "Backup & Restore", icon: Cloud },
+  { id: "printers", label: "Printers", icon: Printer },
   { id: "system", label: "System", icon: RefreshCw },
   { id: "preferences", label: "Preferences", icon: Palette },
   { id: "privacy", label: "Data & Privacy", icon: Shield },
@@ -131,6 +137,8 @@ export function SettingsView({
             <StorageSettings isOwner={isOwner} token={token} />
           ) : section === "network-storage" ? (
             <NetworkStorageSettings isOwner={isOwner} token={token} />
+          ) : section === "printers" ? (
+            isOwner ? <PrinterSettings token={token} /> : <StatusMessage>Only an owner can select the label printer.</StatusMessage>
           ) : section === "system" ? (
             <SystemSettings isOwner={isOwner} token={token} />
           ) : section === "preferences" ? (
@@ -161,15 +169,9 @@ function useStorageStatus(token: string) {
 }
 
 function StorageSettings({ isOwner, token }: { isOwner: boolean; token: string }) {
-  const { status, error, setError, refresh } = useStorageStatus(token);
-  const [confirmation, setConfirmation] = useState("");
-  const [busy, setBusy] = useState(false);
-  const primaryDevice = status?.devices.find((drive) => drive.primary);
-  async function prepare(deviceId: string) {
-    setBusy(true); setError(null);
-    try { const prepared = await prepareStorage(token, deviceId, confirmation); if (prepared.filesystemUuid) await migrateStorage(token, prepared.filesystemUuid); await refresh(); setConfirmation(""); }
-    catch (reason) { setError(message(reason)); } finally { setBusy(false); }
-  }
+  const setup = useExternalDriveSetup(token);
+  const { status } = setup;
+  const primaryDevice = status?.primary === "external" ? status.devices.find((drive) => drive.primary) : null;
   return <>
     <p className="eyebrow">Appliance data</p><h2>Storage</h2>
     <div className="settings-card"><h3>Primary storage</h3>
@@ -181,16 +183,12 @@ function StorageSettings({ isOwner, token }: { isOwner: boolean; token: string }
       {status?.usage ? <p>{(status.usage.totalBytes / 1_000_000_000).toFixed(1)} GB total · {(status.usage.usedBytes / 1_000_000_000).toFixed(1)} GB used · {(status.usage.freeBytes / 1_000_000_000).toFixed(1)} GB free ({status.usage.percentUsed}% used)</p> : null}
       {status?.filesystemUuid ? <small>Filesystem ID {status.filesystemUuid}</small> : null}
     </div>
-    {status?.primary === "internal" ? <div className="settings-card"><h3>Attached USB drives</h3>
-      <p className="muted">Preparing a drive erases it completely, then safely stops and moves PostgreSQL, uploads, configuration, backups, and update state. The original SD copy is retained.</p>
-      {status.devices.filter((drive) => drive.selectable).map((drive) => <div className="backup-destination-header" key={drive.id}>
-        <div><strong>{drive.model ?? "USB drive"}</strong><small>{(drive.capacityBytes / 1_000_000_000).toFixed(0)} GB · {drive.filesystem ?? "Unformatted"}</small></div>
-        {isOwner ? <Button disabled={busy || confirmation !== "ERASE AND USE THIS DRIVE"} onClick={() => void prepare(drive.id)}>Prepare &amp; Migrate</Button> : null}
-      </div>)}
-      {isOwner && status.devices.some((drive) => drive.selectable) ? <label>Type <strong>ERASE AND USE THIS DRIVE</strong> to confirm<Input autoComplete="off" onChange={(event) => setConfirmation(event.target.value)} value={confirmation} /></label> : null}
-      {!status.devices.some((drive) => drive.selectable) ? <p>No supported USB HDD or SSD is attached. Operating-system disks are never selectable.</p> : null}
-    </div> : null}
-    {error ? <div className="alert">{error}</div> : null}
+    {!status || status.primary === "internal" || setup.busy ? (
+      <div className="settings-card">
+        <h3>Attached USB drives</h3>
+        <ExternalDriveSetup setup={setup} canManage={isOwner} />
+      </div>
+    ) : null}
   </>;
 }
 
@@ -340,7 +338,11 @@ function formatBytes(bytes: number): string {
 function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [authorization, setAuthorization] = useState<Awaited<ReturnType<typeof connectDropbox>> | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [running, setRunning] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
+  const [managingConnection, setManagingConnection] = useState(false);
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const refresh = () =>
@@ -353,22 +355,30 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
   async function run() {
     setRunning(true);
     setError(null);
+    setBackupFeedback(null);
     try {
       await runRemoteBackup(token, "dropbox");
+      setBackupFeedback({ tone: "success", message: "Backup saved to Dropbox." });
       await refresh();
     } catch (reason) {
-      setError(message(reason));
+      setBackupFeedback({ tone: "error", message: message(reason) });
       await refresh();
     } finally {
       setRunning(false);
     }
   }
   async function connect() {
+    if (connecting) return;
+    setConnecting(true);
+    setError(null);
     try {
       const result = await connectDropbox(token);
-      location.assign(result.authorization_url);
+      if (result.mode === "code") setAuthorization(result);
+      else location.assign(result.authorization_url);
     } catch (reason) {
       setError(message(reason));
+    } finally {
+      setConnecting(false);
     }
   }
   async function disconnect() {
@@ -376,6 +386,7 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
     setError(null);
     try {
       await disconnectDropbox(token);
+      setBackupFeedback(null);
       await refresh();
       setConfirmingDisconnect(false);
     } catch (reason) {
@@ -396,7 +407,8 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
         <BackupStatusPanel
           isOwner={isOwner}
           onConnect={() => void connect()}
-          onDisconnect={() => setConfirmingDisconnect(true)}
+          onManageConnection={() => setManagingConnection(true)}
+          backupFeedback={backupFeedback}
           onRun={() => void run()}
           running={running}
           status={status}
@@ -407,7 +419,27 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
         <LoadingState className="settings-card" label="Loading backup status…" />
       )}
       {error && status && !confirmingDisconnect ? <StatusMessage tone="error">{error}</StatusMessage> : null}
-      <ConfirmDialog busy={disconnecting} confirmLabel="Disconnect Dropbox" description="Automatic remote backups to Dropbox will stop. Existing backup files in Dropbox are not deleted." destructive error={error} onCancel={() => { setConfirmingDisconnect(false); setError(null); }} onConfirm={disconnect} open={confirmingDisconnect} title="Disconnect Dropbox?" />
+      {authorization ? <DropboxConnectDialog authorization={authorization} token={token}
+        onClose={() => setAuthorization(null)}
+        onConnected={() => { setAuthorization(null); void refresh(); }} /> : null}
+      <Dialog open={managingConnection} onOpenChange={setManagingConnection}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Manage Dropbox connection</DialogTitle>
+            <DialogDescription>Reconnect if you need to authorize Dropbox again, or remove this connection from WhereHouse.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setManagingConnection(false); void connect(); }}>Reconnect Dropbox</Button>
+            <Button variant="destructive" onClick={() => { setManagingConnection(false); setError(null); setConfirmingDisconnect(true); }}>Remove connection</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog busy={disconnecting} confirmLabel="Remove connection"
+        description="WhereHouse will stop using this Dropbox connection. Existing backup files remain in Dropbox."
+        destructive error={error} onCancel={() => { setConfirmingDisconnect(false); setError(null); }}
+        onConfirm={disconnect} open={confirmingDisconnect} title="Remove Dropbox connection?" />
+      {isOwner && status ? <BackupScheduleCard token={token}
+        dropboxConnected={status.destinations.some(destination => destination.provider === "dropbox" && destination.state === "connected")} /> : null}
       <div className="settings-card backup-restore-card">
         <h3>Restore</h3>
         <p className="muted">
@@ -420,27 +452,35 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
   );
 }
 
+function formatStorageBytes(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const unit = bytes > 0 ? Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1) : 0;
+  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(bytes / 1000 ** unit)} ${units[unit]}`;
+}
+
 export function BackupStatusPanel({
   isOwner,
   onConnect,
-  onDisconnect,
+  onManageConnection,
   onRun,
+  backupFeedback,
   running,
   status,
 }: {
   isOwner: boolean;
   onConnect: () => void;
-  onDisconnect: () => void;
+  onManageConnection: () => void;
   onRun: () => void;
+  backupFeedback?: { tone: "success" | "error"; message: string } | null;
   running: boolean;
   status: BackupStatus;
 }) {
-  const stateLabel = (state: BackupStatus["destinations"][number]["state"]) =>
+  const stateLabel = ({ kind, state }: BackupStatus["destinations"][number]) =>
     state === "not_configured"
-      ? "Not connected"
+      ? (kind === "remote" ? "Not connected" : "Not configured")
       : state === "needs_attention" || state === "unavailable"
         ? "Needs attention"
-        : "Connected";
+        : (kind === "remote" ? "Connected" : "Available");
   const stateClass = (state: BackupStatus["destinations"][number]["state"]) =>
     state === "connected"
       ? "connected"
@@ -460,56 +500,51 @@ export function BackupStatusPanel({
               <small>
                 {destination.kind === "remote"
                   ? "Remote backup"
-                  : "Server-local backup"}
+                  : "Local backup"}
               </small>
             </div>
             <span
               className={`backup-state ${stateClass(destination.state)}`}
             >
-              {stateLabel(destination.state)}
+              {stateLabel(destination)}
             </span>
           </div>
-          <p className="muted backup-destination-management">
-            {destination.management === "cli"
-              ? "Configured by the server administrator"
-              : "Managed from web settings"}
-          </p>
+          {destination.capacity && destination.capacity.total_bytes > 0 ? (
+            <div className="backup-storage-usage">
+              <span>{formatStorageBytes(destination.capacity.used_bytes)} used of {formatStorageBytes(destination.capacity.total_bytes)}</span>
+              <meter aria-label="Storage space used" min={0}
+                max={destination.capacity.total_bytes} value={destination.capacity.used_bytes} />
+              <span>{formatStorageBytes(destination.capacity.free_bytes)} available</span>
+            </div>
+          ) : null}
           <p>
             {destination.last_successful_backup_at
               ? `Last successful backup: ${formatDate(destination.last_successful_backup_at)}`
-              : (destination.message ?? "No successful backup recorded.")}
+              : (destination.configured && destination.state === "connected"
+                ? "No successful backup recorded yet."
+                : destination.message ?? "Choose a backup destination to get started.")}
           </p>
-          <div className="backup-destination-actions">
-            {destination.kind === "remote" &&
-            destination.configured &&
-            isOwner ? (
-              <>
-              <Button
-                className="primary-button compact"
-                disabled={running}
-                onClick={onRun}
-              >
-                {running ? "Backing up…" : "Back up now"}
-              </Button>
-              <Button className="compact" onClick={onConnect}>
-                {destination.needs_attention ? "Reauthorize" : "Reconnect"}
-              </Button>
-              <Button className="danger-button compact" onClick={onDisconnect}>
-                Disconnect
-              </Button>
-              </>
-            ) : null}
-            {destination.kind === "remote" &&
-            !destination.configured &&
-            isOwner ? (
-              <Button className="primary-button compact" onClick={onConnect}>
-                Connect Dropbox
-              </Button>
-            ) : null}
-          </div>
-          {destination.needs_attention ? (
-            <StatusMessage tone="warning">Reconnect or reauthorize Dropbox.</StatusMessage>
+          {destination.kind === "remote" && isOwner ? (
+            <div className="backup-destination-actions">
+              {destination.state === "connected" ? (
+                <Button size="lg" pending={running} onClick={onRun}>
+                  {running ? "Backing up…" : "Back up now"}
+                </Button>
+              ) : (
+                <Button size="lg" onClick={onConnect}>
+                  {destination.configured ? "Reauthorize Dropbox" : "Connect Dropbox"}
+                </Button>
+              )}
+              {destination.configured && (
+                <Button size="lg" variant="outline" disabled={running} onClick={onManageConnection}>
+                  Manage connection
+                </Button>
+              )}
+            </div>
           ) : null}
+          {destination.provider === "dropbox" && backupFeedback
+            ? <StatusMessage tone={backupFeedback.tone}>{backupFeedback.message}</StatusMessage>
+            : null}
         </article>
       ))}
     </div>

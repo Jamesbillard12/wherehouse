@@ -45,7 +45,8 @@ import { CheckoutsView } from '../checkouts/CheckoutsView'
 const sectionsForMenu: { id: SettingsSection; label: string }[] = [
   { id: 'account', label: 'Account' }, { id: 'workspaces', label: 'Households' },
   { id: 'storage', label: 'Storage' }, { id: 'network-storage', label: 'Network Storage' },
-  { id: 'backups', label: 'Backup & Restore' }, { id: 'preferences', label: 'Preferences' }, { id: 'privacy', label: 'Data & Privacy' },
+  { id: 'backups', label: 'Backup & Restore' },
+  { id: 'printers', label: 'Printers' }, { id: 'preferences', label: 'Preferences' }, { id: 'privacy', label: 'Data & Privacy' },
   { id: 'system', label: 'System' },
   { id: 'about', label: 'About' },
 ]
@@ -58,7 +59,8 @@ const settingsSearchTerms: Record<SettingsSection, string> = {
   workspaces: 'workspaces workspace members devices pairing',
   storage: 'storage disk usb ssd hdd capacity',
   'network-storage': 'network storage nas smb shared files',
-  backups: 'backup restore dropbox remote local external storage',
+  backups: 'backup restore dropbox schedule remote local external storage',
+  printers: 'printer labels qr cups usb network',
   system: 'system software update version release',
   preferences: 'preferences appearance theme',
   privacy: 'data privacy local storage',

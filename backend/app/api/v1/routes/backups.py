@@ -6,17 +6,20 @@ import hashlib
 import json
 import secrets
 import time
-from importlib.metadata import version
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 from urllib import error, parse, request
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy import select
 
 from app.api.dependencies import PrincipalDep, SessionDep
 from app.application.backups.artifact import create_artifact
 from app.application.backups.cli import (
+    application_version,
     canonical_media_keys,
     provider_from_settings,
     schema_revision,
@@ -31,12 +34,28 @@ from app.core.config import get_settings
 from app.infrastructure.backups import DropboxBackupProvider, LocalBackupProvider, PostgresBackup
 from app.infrastructure.backups.dropbox_credentials import DropboxCredentialStore
 from app.infrastructure.backups.local_config import LocalDestinationStore
+from app.infrastructure.backups.lock import appliance_backup_lock
 from app.models import WorkspaceMembership, WorkspaceRole
 from app.schemas.backups import BackupStatusRead
 from app.services.image_storage import get_image_storage
 
 router = APIRouter()
-_oauth_states: dict[str, tuple[float, str]] = {}
+
+
+@dataclass(frozen=True)
+class DropboxAuthorization:
+    expires_at: float
+    verifier: str
+    user_id: str
+    redirect_uri: str | None
+
+
+_oauth_states: dict[str, DropboxAuthorization] = {}
+
+
+class DropboxCode(BaseModel):
+    state: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2048)]
 
 
 def exchange_dropbox_code(fields: dict[str, str]) -> str | None:
@@ -97,6 +116,7 @@ def current_status():
                 management="cli",
                 configured=local_path.expanduser().is_dir(),
                 provider=local,
+                capacity=local.storage_capacity(),
             ),
         ]
     )
@@ -118,21 +138,29 @@ async def run_remote_backup(
     settings = get_settings()
     try:
         ensure_operation_space(Path(settings.backup_staging_dir), 512 * 1024 * 1024)
-        provider = provider_from_settings(provider_name)
-        keys = await canonical_media_keys()
-        workspace_metadata = await workspace_identities()
-        media = SelectedMediaRepository(get_image_storage(), keys)
-        artifact = await asyncio.to_thread(
-            create_artifact,
-            Path(settings.backup_staging_dir),
-            PostgresBackup(settings.database_url),
-            media,
-            schema_revision(),
-            version("wherehouse-api"),
-            workspace_metadata,
-        )
-        stored = await asyncio.to_thread(BackupService(provider).store, artifact)
-        return {"key": stored.key, "size": stored.size}
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    try:
+        with appliance_backup_lock(
+            Path(settings.appliance_data_dir), enabled=settings.storage_management_enabled
+        ):
+            provider = provider_from_settings(provider_name)
+            keys = await canonical_media_keys()
+            workspace_metadata = await workspace_identities()
+            media = SelectedMediaRepository(get_image_storage(), keys)
+            artifact = await asyncio.to_thread(
+                create_artifact,
+                Path(settings.backup_staging_dir),
+                PostgresBackup(settings.database_url),
+                media,
+                schema_revision(),
+                application_version(),
+                workspace_metadata,
+            )
+            stored = await asyncio.to_thread(BackupService(provider).store, artifact)
+            return {"key": stored.key, "size": stored.size}
+    except BlockingIOError as error:
+        raise HTTPException(status_code=409, detail="A backup is already running") from error
     except BackupError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
@@ -144,53 +172,82 @@ async def connect_dropbox(principal: PrincipalDep, session: SessionDep) -> dict[
     if not settings.dropbox_app_key:
         raise HTTPException(status_code=503, detail="Dropbox app key is not configured")
     now = time.monotonic()
-    for expired_state, (expires_at, _) in list(_oauth_states.items()):
-        if expires_at < now:
-            _oauth_states.pop(expired_state, None)
+    for expired_state, pending in list(_oauth_states.items()):
+        if pending.expires_at < now:
+            del _oauth_states[expired_state]
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
-    _oauth_states[state] = (now + 600, verifier)
+    redirect = settings.dropbox_redirect_uri or None
+    _oauth_states[state] = DropboxAuthorization(now + 600, verifier, str(principal.user.id), redirect)
     challenge = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     )
-    query = parse.urlencode(
-        {
-            "client_id": settings.dropbox_app_key,
-            "response_type": "code",
-            "redirect_uri": settings.dropbox_redirect_uri,
-            "token_access_type": "offline",
-            "code_challenge_method": "S256",
-            "code_challenge": challenge,
-            "state": state,
-        }
-    )
-    return {"authorization_url": f"https://www.dropbox.com/oauth2/authorize?{query}"}
+    query = {
+        "client_id": settings.dropbox_app_key,
+        "response_type": "code",
+        "token_access_type": "offline",
+        "code_challenge_method": "S256",
+        "code_challenge": challenge,
+        "state": state,
+    }
+    if redirect:
+        query["redirect_uri"] = redirect
+    return {
+        "authorization_url": f"https://www.dropbox.com/oauth2/authorize?{parse.urlencode(query)}",
+        "mode": "redirect" if redirect else "code",
+        "state": state,
+    }
 
 
-@router.get("/backups/providers/dropbox/callback", include_in_schema=False)
-async def dropbox_callback(code: str = Query(), state: str = Query()) -> RedirectResponse:
-    pending = _oauth_states.pop(state, None)
-    if pending is None or pending[0] < time.monotonic():
-        raise HTTPException(status_code=400, detail="Dropbox authorization expired; start again")
+def claim_authorization(state: str, user_id: str | None = None) -> DropboxAuthorization:
+    pending = _oauth_states.get(state)
+    if (
+        pending is None
+        or pending.expires_at < time.monotonic()
+        or (user_id is None and not pending.redirect_uri)
+        or (user_id is not None and (pending.redirect_uri or pending.user_id != user_id))
+    ):
+        raise HTTPException(status_code=400, detail="Dropbox authorization is unavailable; start again")
+    return _oauth_states.pop(state)
+
+
+async def store_dropbox_authorization(code: str, pending: DropboxAuthorization) -> None:
     settings = get_settings()
     fields = {
         "code": code,
         "grant_type": "authorization_code",
         "client_id": settings.dropbox_app_key or "",
-        "redirect_uri": settings.dropbox_redirect_uri,
-        "code_verifier": pending[1],
+        "code_verifier": pending.verifier,
     }
+    if pending.redirect_uri:
+        fields["redirect_uri"] = pending.redirect_uri
     if settings.dropbox_app_secret:
         fields["client_secret"] = settings.dropbox_app_secret
     try:
-        refresh_token = await asyncio.to_thread(exchange_dropbox_code, fields)
+        with appliance_backup_lock(
+            Path(settings.appliance_data_dir), enabled=settings.storage_management_enabled
+        ):
+            refresh_token = await asyncio.to_thread(exchange_dropbox_code, fields)
+            if not refresh_token:
+                raise HTTPException(status_code=502, detail="Dropbox did not provide offline authorization")
+            DropboxCredentialStore(settings.dropbox_credential_file).save(refresh_token)
+    except BlockingIOError as error:
+        raise HTTPException(status_code=409, detail="Try reconnecting Dropbox after the backup finishes") from error
     except (error.HTTPError, error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise HTTPException(
             status_code=502, detail="Dropbox authorization could not be completed"
         ) from exc
-    if not refresh_token:
-        raise HTTPException(status_code=502, detail="Dropbox did not provide offline authorization")
-    DropboxCredentialStore(settings.dropbox_credential_file).save(refresh_token)
+
+
+@router.post("/backups/providers/dropbox/complete", status_code=204)
+async def complete_dropbox(body: DropboxCode, principal: PrincipalDep, session: SessionDep) -> None:
+    await require_instance_owner(principal, session)
+    await store_dropbox_authorization(body.code, claim_authorization(body.state, str(principal.user.id)))
+
+
+@router.get("/backups/providers/dropbox/callback", include_in_schema=False)
+async def dropbox_callback(code: str = Query(), state: str = Query()) -> RedirectResponse:
+    await store_dropbox_authorization(code, claim_authorization(state))
     return RedirectResponse(url="/settings/backups?dropbox=connected", status_code=303)
 
 
@@ -203,4 +260,10 @@ async def disconnect_dropbox(principal: PrincipalDep, session: SessionDep) -> No
             status_code=409,
             detail="Dropbox is configured by environment; remove it from server configuration",
         )
-    DropboxCredentialStore(settings.dropbox_credential_file).delete()
+    try:
+        with appliance_backup_lock(
+            Path(settings.appliance_data_dir), enabled=settings.storage_management_enabled
+        ):
+            DropboxCredentialStore(settings.dropbox_credential_file).delete()
+    except BlockingIOError as error:
+        raise HTTPException(status_code=409, detail="Wait for the backup to finish before removing Dropbox") from error

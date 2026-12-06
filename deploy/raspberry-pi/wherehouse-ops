@@ -20,10 +20,12 @@ import tempfile
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from urllib import error, parse, request
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_ROOT = Path("/var/lib/wherehouse")
 INSTALL_DIR = Path("/opt/wherehouse")
@@ -34,6 +36,8 @@ CURRENT_SCHEMA_REVISION = 13
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 STATE_NAME = "update-state.json"
 LOCK_NAME = "lifecycle.lock"
+BACKUP_RUN_LOCK = "backup-run.lock"
+BACKUP_SCHEDULE_STATE = "backup-schedule.json"
 STORAGE_STATE_NAME = "storage-state.json"
 STORAGE_MOUNT = Path("/mnt/wherehouse-storage")
 APPLIANCE_SOCKET = Path("/run/wherehouse/ops.sock")
@@ -405,8 +409,9 @@ def activate_updater(root: Path, release: str, manifest: dict) -> None:
 
 
 class LifecycleLock:
-    def __init__(self, root: Path):
-        self.path = root / "config" / LOCK_NAME
+    def __init__(self, root: Path, *, name: str = LOCK_NAME):
+        directory = APPLIANCE_SOCKET.parent if root == DEFAULT_ROOT and name == LOCK_NAME else root / "config"
+        self.path = directory / name
         self.handle = None
 
     def __enter__(self):
@@ -415,6 +420,7 @@ class LifecycleLock:
         try:
             fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
+            self.handle.close()
             raise RuntimeError("Another appliance lifecycle operation is already running") from exc
         return self
 
@@ -543,18 +549,24 @@ def _selected_disk(root: Path, device_id: str) -> dict:
     return matches[0]
 
 
-def prepare_storage(root: Path, device_id: str, expected_id: str, confirmation: str) -> dict:
+def prepare_storage(root: Path, device_id: str, expected_id: str, confirmation: str,
+                    *, locked: bool = False) -> dict:
     if confirmation != STORAGE_CONFIRMATION:
         raise RuntimeError(f"Drive preparation requires exact confirmation: {STORAGE_CONFIRMATION}")
-    with LifecycleLock(root):
+    with (nullcontext() if locked else LifecycleLock(root)):
         disk = _selected_disk(root, device_id)
         device_path = disk["devicePath"]
-        if disk["id"] != expected_id or device_path in _protected_devices():
-            raise RuntimeError("Disk identity changed; preparation was cancelled")
+        if disk["id"] != expected_id or device_path in _protected_devices() or disk["mountPoints"]:
+            raise RuntimeError("The selected drive changed or is mounted; preparation was cancelled")
         state = read_storage_state(root)
+        if state.get("primary") != "internal":
+            raise RuntimeError("External primary storage is already configured")
         state.update(phase="preparing", message="Preparing external storage")
         write_storage_state(root, state)
         subprocess.run(["wipefs", "--all", device_path], check=True)
+        unchanged = _selected_disk(root, device_id)
+        if unchanged["devicePath"] != device_path or unchanged["mountPoints"]:
+            raise RuntimeError("The selected drive changed during preparation")
         subprocess.run(["parted", "--script", device_path, "mklabel", "gpt", "mkpart", "primary", "ext4", "0%", "100%"], check=True)
         subprocess.run(["udevadm", "settle"], check=True)
         refreshed = _selected_disk(root, device_id)
@@ -579,20 +591,57 @@ def _mount_uuid(filesystem_uuid: str) -> None:
     subprocess.run(["mount", "-t", "ext4", f"UUID={filesystem_uuid}", str(STORAGE_MOUNT)], check=True)
 
 
-def migrate_storage(root: Path, filesystem_uuid: str) -> dict:
+def prepared_disk(root: Path, state: dict, device_id: str, filesystem_uuid: str) -> dict:
+    disk = _selected_disk(root, device_id)
+    if (
+        not valid_filesystem_uuid(filesystem_uuid)
+        or state.get("filesystemUuid") != filesystem_uuid
+        or (state.get("device") or {}).get("id") != device_id
+        or disk.get("filesystemUuid") != filesystem_uuid
+        or disk.get("filesystem") != "ext4"
+        or disk["mountPoints"]
+    ):
+        raise RuntimeError("The prepared drive is unavailable or its identity changed")
+    return disk
+
+
+def verify_appliance_data_mounts(root: Path) -> None:
+    config = _json_command([*compose_command(root), "config", "--format", "json"])
+    volumes = {item["target"]: item for item in config["services"]["api"]["volumes"]}
+    running_api = subprocess.run([*compose_command(root), "ps", "-q", "api"],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+    live_mounts = {}
+    if running_api:
+        details = _json_command(["docker", "inspect", running_api])
+        live_mounts = {item["Destination"]: item for item in details[0]["Mounts"]}
+    for name in ("uploads", "backups", "backup-staging"):
+        mount = volumes.get(f"/data/{name}", {})
+        live = live_mounts.get(f"/data/{name}", {})
+        if (mount.get("type") != "bind" or mount.get("source") != str(root / name)
+                or (running_api and (live.get("Type") != "bind" or live.get("Source") != str(root / name)))):
+            raise RuntimeError("The appliance must update its storage configuration before moving data")
+
+
+def migrate_storage(root: Path, filesystem_uuid: str, *, locked: bool = False) -> dict:
     if not valid_filesystem_uuid(filesystem_uuid):
         raise RuntimeError("Invalid filesystem UUID")
-    with LifecycleLock(root):
+    with (nullcontext() if locked else LifecycleLock(root)):
         state = read_storage_state(root)
+        if state.get("primary") != "internal":
+            raise RuntimeError("External primary storage is already configured")
+        prepared_disk(root, state, (state.get("device") or {}).get("id", ""), filesystem_uuid)
+        verify_appliance_data_mounts(root)
         original_state = dict(state)
         fstab = Path("/etc/fstab")
         original_fstab = fstab.read_text()
         source = root.resolve()
         state.update(phase="migrating", message="Moving application data")
         write_storage_state(root, state)
-        compose(root, "down", check=False)
+        mounted = bound = backup_bound = False
         try:
+            compose(root, "down")
             _mount_uuid(filesystem_uuid)
+            mounted = True
             application = STORAGE_MOUNT / "application"
             shares = STORAGE_MOUNT / "shares"
             backups = STORAGE_MOUNT / "backups"
@@ -622,23 +671,72 @@ def migrate_storage(root: Path, filesystem_uuid: str) -> dict:
                        f"{application} {root} none bind,x-systemd.requires-mounts-for={STORAGE_MOUNT} 0 0 {marker}\n"
                        f"{backups} {root / 'backups'} none bind,x-systemd.requires-mounts-for={STORAGE_MOUNT} 0 0 {marker}\n")
             atomic_write(fstab, "\n".join(lines) + "\n" + entries, 0o644)
-            state.update(primary="external", filesystemUuid=filesystem_uuid, phase="healthy", message="External storage is ready")
+            state.update(primary="external", filesystemUuid=filesystem_uuid, phase="migrating", message="Checking external storage")
             write_storage_state(application, state)
             # Retain the external-primary marker on the SD copy as a fail-closed boot guard.
             write_storage_state(root, state)
             subprocess.run(["mount", "--bind", str(application), str(root)], check=True)
+            bound = True
             subprocess.run(["mount", "--bind", str(backups), str(root / "backups")], check=True)
+            backup_bound = True
             compose(root, "up", "-d", "--wait")
             verify_http_services()
+            state.update(phase="healthy", message="External storage is ready")
+            write_storage_state(root, state)
             return state
         except Exception:
-            subprocess.run(["umount", str(root / "backups")], check=False)
-            subprocess.run(["umount", str(root)], check=False)
+            if bound:
+                compose(root, "down")
+            if backup_bound:
+                subprocess.run(["umount", str(root / "backups")], check=True)
+            if bound:
+                subprocess.run(["umount", str(root)], check=True)
+            if mounted:
+                subprocess.run(["umount", str(STORAGE_MOUNT)], check=True)
             atomic_write(fstab, original_fstab, 0o644)
-            compose(root, "up", "-d", check=False)
-            original_state.update(phase="failed", message="Migration failed; internal storage was restored")
+            original_state.update(phase="failed", message="Migration failed; using internal storage")
             write_storage_state(root, original_state)
+            compose(root, "up", "-d", check=False)
             raise
+
+
+def schedule_storage_setup(root: Path, device_id: str, filesystem_uuid: str | None,
+                           confirmation: str) -> tuple[dict, threading.Thread]:
+    lock = LifecycleLock(root)
+    lock.__enter__()
+    try:
+        state = read_storage_state(root)
+        if state.get("primary") != "internal":
+            raise RuntimeError("External primary storage is already configured")
+        verify_appliance_data_mounts(root)
+        if filesystem_uuid is not None:
+            prepared_disk(root, state, device_id, filesystem_uuid)
+        else:
+            disk = _selected_disk(root, device_id)
+            if disk["mountPoints"] or confirmation != STORAGE_CONFIRMATION:
+                raise RuntimeError("Select an unmounted drive and confirm that it can be erased")
+        state.update(phase="migrating" if filesystem_uuid else "preparing",
+                     message="Starting external storage setup")
+        write_storage_state(root, state)
+    except BaseException:
+        lock.__exit__()
+        raise
+
+    def setup() -> None:
+        try:
+            target = filesystem_uuid
+            if target is None:
+                target = prepare_storage(root, device_id, device_id, confirmation, locked=True)["filesystemUuid"]
+            migrate_storage(root, target, locked=True)
+        except Exception:
+            latest = read_storage_state(root)
+            if latest.get("phase") != "failed":
+                latest.update(phase="failed", message="External storage setup failed. Check the drive and retry.")
+                write_storage_state(root, latest)
+        finally:
+            lock.__exit__()
+
+    return state, threading.Thread(target=setup, daemon=True)
 
 
 def configure_nas(root: Path, enabled: bool, username: str | None = None, password: str | None = None) -> dict:
@@ -990,8 +1088,187 @@ def appliance_status(root: Path) -> dict:
     return state
 
 
+def read_backup_schedule(root: Path) -> dict:
+    path = root / "config" / BACKUP_SCHEDULE_STATE
+    if not path.exists():
+        return {
+            "frequency": "off", "time": "02:00", "timeZone": "UTC", "weekday": 6,
+            "destinations": ["local"], "nextRunAt": None, "lastRunAt": None,
+            "phase": "idle", "results": {},
+        }
+    return json.loads(path.read_text())
+
+
+def write_backup_schedule(root: Path, schedule: dict) -> None:
+    atomic_write(root / "config" / BACKUP_SCHEDULE_STATE, json.dumps(schedule, sort_keys=True) + "\n")
+
+
+def next_backup_run(schedule: dict, now: datetime) -> datetime | None:
+    frequency = schedule["frequency"]
+    if frequency == "off":
+        return None
+    zone = ZoneInfo(schedule["timeZone"])
+    hour, minute = map(int, schedule["time"].split(":"))
+    local = now.astimezone(zone)
+    day = local.date()
+    interval = timedelta(days=1)
+    if frequency == "weekly":
+        day += timedelta(days=(schedule["weekday"] - day.weekday()) % 7)
+        interval = timedelta(days=7)
+
+    def at_time(date):
+        return datetime(date.year, date.month, date.day, hour, minute, tzinfo=zone).astimezone(timezone.utc)
+
+    candidate = at_time(day)
+    return candidate if candidate > now else at_time(day + interval)
+
+
+def dropbox_connection_fingerprint(root: Path) -> str | None:
+    try:
+        credential = root / "config" / "dropbox-backup-credentials.json"
+        return hashlib.sha256(credential.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def backup_schedule_status(root: Path) -> dict:
+    schedule = read_backup_schedule(root)
+    fingerprint = schedule.pop("dropboxConnection", None)
+    schedule["dropboxNeedsApproval"] = (
+        "dropbox" in schedule["destinations"]
+        and (not fingerprint or fingerprint != dropbox_connection_fingerprint(root))
+    )
+    return schedule
+
+
+def save_backup_schedule(root: Path, payload: dict) -> dict:
+    frequency = payload.get("frequency")
+    hour = payload.get("time")
+    zone = payload.get("timeZone")
+    weekday = payload.get("weekday")
+    destinations = payload.get("destinations")
+    if (
+        frequency not in ("off", "daily", "weekly")
+        or not isinstance(hour, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", hour)
+        or not isinstance(zone, str) or not 1 <= len(zone) <= 128
+        or type(weekday) is not int or not 0 <= weekday <= 6
+        or not isinstance(destinations, list) or len(destinations) > 2
+        or any(item not in ("local", "dropbox") for item in destinations)
+        or (frequency != "off" and not destinations)
+    ):
+        raise RuntimeError("Choose a valid backup schedule and destination")
+    try:
+        ZoneInfo(zone)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise RuntimeError("Choose a valid time zone") from exc
+
+    with LifecycleLock(root):
+        fingerprint = dropbox_connection_fingerprint(root) if "dropbox" in destinations else None
+        if frequency != "off" and "dropbox" in destinations and not fingerprint:
+            raise RuntimeError("Connect Dropbox in WhereHouse before enabling scheduled uploads")
+        schedule = read_backup_schedule(root)
+        schedule.update(frequency=frequency, time=hour, timeZone=zone, weekday=weekday,
+                        destinations=list(dict.fromkeys(destinations)), dropboxConnection=fingerprint,
+                        phase="idle")
+        due = next_backup_run(schedule, datetime.now(timezone.utc))
+        schedule["nextRunAt"] = due.isoformat() if due else None
+        write_backup_schedule(root, schedule)
+        return backup_schedule_status(root)
+
+
+def backup_api_ready() -> bool:
+    try:
+        with request.urlopen("http://127.0.0.1/api/v1/health", timeout=3) as response:
+            return response.status == 200
+    except (OSError, error.URLError):
+        return False
+
+
+def run_backup_schedule_task(root: Path) -> None:
+    with LifecycleLock(root), LifecycleLock(root, name=BACKUP_RUN_LOCK):
+        now = datetime.now(timezone.utc)
+        schedule = read_backup_schedule(root)
+        due = schedule["nextRunAt"]
+        if schedule["frequency"] == "off" or not due or datetime.fromisoformat(due) > now:
+            return
+        validate_storage(root)
+        if not backup_api_ready():
+            return
+        due = next_backup_run(schedule, now)
+        schedule.update(phase="running", lastRunAt=now.isoformat(), nextRunAt=due.isoformat() if due else None)
+        write_backup_schedule(root, schedule)
+
+        results = schedule["results"]
+        destinations = schedule["destinations"].copy()
+        # An owner must explicitly opt in again after a Dropbox account is connected or replaced.
+        if "dropbox" in destinations and backup_schedule_status(root)["dropboxNeedsApproval"]:
+            destinations.remove("dropbox")
+            results.setdefault("dropbox", {})["message"] = "Approve scheduled uploads for the current Dropbox connection."
+        if destinations:
+            command = [*compose_command(root), "run", "--rm", "-T", "--no-deps", "api",
+                       "/app/.venv/bin/python", "-m", "app.application.backups.cli"]
+            try:
+                try:
+                    compose(root, "stop", "api")
+                    snapshot = _json_command([*command, "scheduled-snapshot"])
+                finally:
+                    compose(root, "start", "api")
+                worker_results = _json_command([
+                    *command, "scheduled-publish", snapshot["key"], *destinations,
+                ])
+                for name in destinations:
+                    outcome = worker_results[name]
+                    status = results.setdefault(name, {})
+                    if outcome["verified"]:
+                        status["lastSuccessfulAt"] = utc_now()
+                    status["message"] = outcome["message"]
+            except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+                for name in destinations:
+                    results.setdefault(name, {})["message"] = "The scheduled backup could not be completed."
+
+        schedule["phase"] = "idle"
+        write_backup_schedule(root, schedule)
+
+
+def watch_backup_schedule(root: Path) -> None:
+    while True:
+        try:
+            schedule = read_backup_schedule(root)
+            next_run = schedule["nextRunAt"]
+            if next_run and datetime.fromisoformat(next_run) <= datetime.now(timezone.utc):
+                run_backup_schedule_task(root)
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError):
+            # A busy appliance or unavailable primary drive leaves the pending run queued.
+            pass
+        time.sleep(30)
+
+
+def printer_selection(action: str, printer_id: str | None = None) -> dict:
+    directory = INSTALL_DIR / "device-service"
+    if not (directory / "device_service" / "printer_selection.py").is_file():
+        raise RuntimeError("Update the appliance print service to choose a printer")
+    arguments = [sys.executable, "-B", "-m", "device_service.printer_selection", action]
+    if printer_id is not None:
+        if not re.fullmatch(r"queue:[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}|ipp:[0-9a-f]{64}", printer_id):
+            raise RuntimeError("Select a printer from the available list")
+        arguments.extend(("--", printer_id))
+    try:
+        result = subprocess.run(arguments, cwd=directory, capture_output=True, text=True,
+                                timeout=18, check=True)
+        response = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise RuntimeError("The printer service could not complete the request") from exc
+    if not response["ok"]:
+        raise RuntimeError(response["error"])
+    return response["status"]
+
+
 def serve(root: Path, socket_path: Path, public_key: Path) -> None:
     recover_interrupted_update(root)
+    storage = read_storage_state(root)
+    if storage.get("phase") in {"preparing", "migrating"}:
+        storage.update(phase="failed", message="External storage setup was interrupted. Check the drive before retrying.")
+        write_storage_state(root, storage)
     socket_path.parent.mkdir(parents=True, exist_ok=True)
     socket_path.unlink(missing_ok=True)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -1002,9 +1279,22 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
     server.listen(8)
     if read_update_policy(root)["policy"] == "all":
         start_update(root, public_key)
+    schedule = read_backup_schedule(root)
+    if schedule["phase"] == "running":
+        schedule["phase"] = "idle"
+        for destination in schedule["destinations"]:
+            schedule["results"].setdefault(destination, {})["message"] = "The previous backup was interrupted."
+        write_backup_schedule(root, schedule)
+        try:
+            validate_storage(root)
+            compose(root, "start", "api", check=False)
+        except (RuntimeError, OSError):
+            pass
+    threading.Thread(target=watch_backup_schedule, args=(root,), daemon=True).start()
     while True:
         connection, _ = server.accept()
         with connection:
+            storage_worker = None
             try:
                 raw = connection.recv(65536).decode().strip()
                 payload = json.loads(raw) if raw.startswith("{") else {"operation": raw}
@@ -1022,6 +1312,11 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                     response = {"ok": True, "status": read_state(root)}
                 elif command == "storage.status":
                     response = {"ok": True, "status": appliance_status(root)}
+                elif command == "storage.setup":
+                    status, storage_worker = schedule_storage_setup(
+                        root, payload.get("deviceId", ""), payload.get("filesystemUuid"),
+                        payload.get("confirmation", ""))
+                    response = {"ok": True, "status": status}
                 elif command == "storage.prepare":
                     response = {"ok": True, "status": prepare_storage(
                         root, payload.get("deviceId", ""), payload.get("expectedDeviceId", ""),
@@ -1040,6 +1335,15 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                         root, True, payload.get("publicKey"))}
                 elif command == "remote_admin.disable":
                     response = {"ok": True, "status": configure_remote_admin(root, False)}
+                elif command == "printer.options":
+                    response = {"ok": True, "status": printer_selection("list")}
+                elif command == "printer.select":
+                    with LifecycleLock(root):
+                        response = {"ok": True, "status": printer_selection("select", payload.get("printerId", ""))}
+                elif command == "backup.schedule":
+                    response = {"ok": True, "status": backup_schedule_status(root)}
+                elif command == "backup.schedule.set":
+                    response = {"ok": True, "status": save_backup_schedule(root, payload)}
                 elif command == "update_policy.status":
                     response = {"ok": True, "status": read_update_policy(root)}
                 elif command == "update_policy.set":
@@ -1053,7 +1357,11 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                                 errorMessage="The update could not be checked. Verify appliance release configuration and network access.",
                                 rollbackPerformed=False)
                 response = {"ok": False, "error": str(exc)}
-            send_response(connection, response)
+            try:
+                send_response(connection, response)
+            finally:
+                if storage_worker is not None:
+                    storage_worker.start()
 
 
 def load_images(root: Path) -> None:

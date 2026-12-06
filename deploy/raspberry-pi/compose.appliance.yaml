@@ -38,6 +38,9 @@ services:
     environment: *appliance-environment
     volumes:
       - ${WHEREHOUSE_DATA_DIR}:/data
+      - ${WHEREHOUSE_DATA_DIR}/uploads:/data/uploads
+      - ${WHEREHOUSE_DATA_DIR}/backups:/data/backups
+      - ${WHEREHOUSE_DATA_DIR}/backup-staging:/data/backup-staging
       - /run/wherehouse:/run/wherehouse
 
   web:

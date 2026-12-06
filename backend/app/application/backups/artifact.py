@@ -12,7 +12,12 @@ from typing import Any
 from uuid import uuid4
 
 from app.application.backups.errors import BackupCompatibilityError, BackupIntegrityError
-from app.application.backups.models import ARTIFACT_SUFFIX, BACKUP_FORMAT_VERSION, VerifiedBackup
+from app.application.backups.models import (
+    ARTIFACT_SUFFIX,
+    BACKUP_FORMAT_VERSION,
+    SCHEDULED_BACKUP_PREFIX,
+    VerifiedBackup,
+)
 from app.application.backups.ports import DatabaseBackup, MediaRepository
 
 MANIFEST_NAME = "manifest.json"
@@ -40,11 +45,14 @@ def create_artifact(
     schema_revision: str,
     app_version: str,
     workspaces: list[dict[str, str]] | None = None,
+    *,
+    scheduled: bool = False,
 ) -> Path:
     destination_dir.mkdir(parents=True, exist_ok=True)
     backup_id = str(uuid4())
     created_at = datetime.now(UTC)
-    name = f"wherehouse-{created_at:%Y%m%dT%H%M%SZ}-{backup_id[:8]}{ARTIFACT_SUFFIX}"
+    prefix = SCHEDULED_BACKUP_PREFIX if scheduled else "wherehouse-"
+    name = f"{prefix}{created_at:%Y%m%dT%H%M%SZ}-{backup_id[:8]}{ARTIFACT_SUFFIX}"
     final_path = destination_dir / name
     temporary_path = destination_dir / f".{name}.incomplete"
 

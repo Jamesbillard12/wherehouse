@@ -39,7 +39,8 @@ The configuration is stored in `BACKUP_LOCAL_CONFIG_FILE` (default
 `./.data/local-backup-destination.json`) with mode `0600`. `BACKUP_LOCAL_DIR` remains a deployment
 environment fallback when no saved configuration exists. The `destinations` command reports the raw
 path, mount/write health, and available bytes to the server administrator; authenticated client status
-receives only the friendly label and health state.
+receives the friendly label, health state, and used, available, and total bytes for the
+configured backup filesystem.
 
 Writes use a hidden `.incomplete` sibling, check available bytes, flush/fsync, and atomically rename.
 Missing mounts, insufficient space, permission errors, disconnect/write failures, and missing objects
@@ -47,14 +48,18 @@ fail without advertising an incomplete artifact.
 
 ## Dropbox App Folder
 
-Create a Dropbox scoped-access app with **App folder** content access and file-content metadata scopes
-needed to upload, list, download, and delete. Configure `DROPBOX_APP_KEY` and register
-`DROPBOX_REDIRECT_URI` exactly with Dropbox. An owner then connects from web Backup & Restore using
-OAuth authorization-code flow with PKCE. The refresh token is stored in the server-only
-`DROPBOX_CREDENTIAL_FILE` with mode `0600`; it never enters client state, API responses, logs, or
-backup artifacts. An optional `DROPBOX_APP_SECRET` remains a deployment secret. A pre-provisioned
-`DROPBOX_REFRESH_TOKEN` is still supported for headless administration, but web disconnect cannot
-remove an environment-owned secret. `DROPBOX_BACKUP_FOLDER` defaults to `/WhereHouse/Backups`.
+The appliance publisher configures the public app key for a scoped Dropbox **App folder** app.
+Grant the app `files.metadata.read`, `files.content.read`, and `files.content.write`. Published
+builds use the `WHEREHOUSE_DROPBOX_APP_KEY` GitHub Actions variable for both signed application
+releases and appliance images. A self-hosted deployment can set `DROPBOX_APP_KEY` directly.
+
+In **Settings → Backup & Restore**, an instance owner selects **Connect Dropbox**, approves
+access in the Dropbox tab, and pastes the one-time code into WhereHouse. The default flow uses
+PKCE and offline authorization without a redirect address. Existing deployments can still set
+`DROPBOX_REDIRECT_URI` to their registered callback. The refresh token stays in the server-only
+`DROPBOX_CREDENTIAL_FILE` with mode `0600`. An optional `DROPBOX_APP_SECRET` or pre-provisioned
+`DROPBOX_REFRESH_TOKEN` remains a deployment secret. Web disconnect cannot remove an
+environment-owned token. `DROPBOX_BACKUP_FOLDER` defaults to `/WhereHouse/Backups`.
 
 Use the same commands with `--provider dropbox`. Each operation exchanges the refresh token for a
 short-lived access token. Uploads at most 150 MiB use the single-call API; larger artifacts use an
@@ -67,6 +72,23 @@ The authenticated `GET /api/v1/backups/status` response is instance-scoped and r
 friendly local/external-storage health without exposing absolute paths. Web can connect, reauthorize,
 disconnect, and run Dropbox backup. Mobile presents status and last success only. Local destination
 configuration and raw-path health remain CLI-only.
+
+## Scheduled backups
+
+In **Settings → Backup & Restore → Backup schedule**, an appliance owner can choose Daily,
+Weekly, or Off, and enable local storage and Dropbox separately. The schedule starts off.
+The selected time follows the time zone shown in the form. The Pi runs the schedule with
+the browser closed and catches up once after a missed run when the app and primary storage are
+available.
+
+WhereHouse pauses API writes while capturing a consistent snapshot, then starts the app again
+before storing and verifying the archive. It retains up to seven verified scheduled backups per
+destination and leaves manual and pre-update backups alone. The page reports the next run,
+last successful backups, and any errors. Connecting or changing Dropbox requires explicit approval
+of scheduled uploads for that connection. Manual backups remain available between scheduled runs.
+
+Scheduled backups need the updated appliance controller. A staged controller becomes active
+when its host service next starts.
 
 ## Clean restore
 

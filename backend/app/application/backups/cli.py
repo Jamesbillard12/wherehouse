@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from sqlalchemy import select
 from app.application.backups.artifact import create_artifact, verify_artifact
 from app.application.backups.errors import BackupError
 from app.application.backups.media import SelectedMediaRepository
+from app.application.backups.models import ARTIFACT_SUFFIX, SCHEDULED_BACKUP_PREFIX
 from app.application.backups.service import BackupService, read_manifest
 from app.application.system.status import ensure_operation_space
 from app.core.config import get_settings
@@ -90,11 +92,78 @@ def provider_from_settings(name: str):
     raise BackupError(f"Unsupported backup provider: {name}")
 
 
+def create_snapshot(settings, *, scheduled: bool = False) -> Path:
+    ensure_operation_space(Path(settings.backup_staging_dir), 512 * 1024 * 1024)
+    keys, workspace_metadata = asyncio.run(backup_metadata())
+    media = SelectedMediaRepository(get_image_storage(), keys)
+    return create_artifact(
+        Path(settings.backup_staging_dir),
+        PostgresBackup(settings.database_url),
+        media,
+        schema_revision(),
+        application_version(),
+        workspace_metadata,
+        scheduled=scheduled,
+    )
+
+
+def prune_verified_backups(service: BackupService, key: str, ledger: Path) -> None:
+    keys = set(json.loads(ledger.read_text())) if ledger.exists() else set()
+    keys.add(key)
+
+    def save() -> None:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=ledger.parent, delete=False) as staged:
+            temporary = Path(staged.name)
+            try:
+                json.dump(sorted(keys), staged)
+                staged.flush()
+                os.fsync(staged.fileno())
+                os.replace(temporary, ledger)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    # Later runs only count files that we know a previous run verified.
+    save()
+    service.prune_scheduled(key, keys)
+    keys.intersection_update(item.key for item in service.list())
+    save()
+
+
+def publish_scheduled_backup(artifact: Path, destinations: list[str], config_directory: Path) -> dict:
+    results = {}
+    for destination in destinations:
+        try:
+            service = BackupService(provider_from_settings(destination))
+            stored = service.store_scheduled(artifact)
+        except (BackupError, OSError):
+            results[destination] = {"verified": False, "message": "Could not store and verify the scheduled backup."}
+            continue
+        results[destination] = {"verified": True, "message": None}
+        try:
+            prune_verified_backups(service, stored.key, config_directory / f"scheduled-backups-{destination}.json")
+        except (BackupError, OSError, ValueError, TypeError):
+            results[destination]["message"] = "Backup verified. Could not remove older scheduled backups."
+
+    # Keep the newest staged archive for recovery when any destination fails.
+    for staged in artifact.parent.glob(f"{SCHEDULED_BACKUP_PREFIX}*{ARTIFACT_SUFFIX}"):
+        if staged != artifact or all(result["verified"] for result in results.values()):
+            try:
+                staged.unlink()
+            except OSError:
+                logger.warning("Could not remove a scheduled backup staging file")
+    return results
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="WhereHouse backup administration")
     commands = result.add_subparsers(dest="command", required=True)
     create = commands.add_parser("create", help="create, verify, and store a backup")
     create.add_argument("--provider", choices=("local", "dropbox"), default=None)
+    commands.add_parser("scheduled-snapshot", help="stage a scheduled snapshot")
+    scheduled = commands.add_parser("scheduled-publish", help="store and verify a scheduled snapshot")
+    scheduled.add_argument("key")
+    scheduled.add_argument("destinations", choices=("local", "dropbox"), nargs="+")
     verify = commands.add_parser("verify", help="verify an artifact without restoring it")
     verify.add_argument("artifact", type=Path)
     inspect = commands.add_parser("inspect", help="print a verified artifact manifest")
@@ -202,21 +271,27 @@ def main(argv: list[str] | None = None) -> int:
             logger.info("restore completed backup_id=%s", restored.backup_id)
             return 0
 
+        if args.command == "scheduled-snapshot":
+            print(json.dumps({"key": create_snapshot(settings, scheduled=True).name}))
+            return 0
+        if args.command == "scheduled-publish":
+            if (
+                Path(args.key).name != args.key
+                or not args.key.startswith(SCHEDULED_BACKUP_PREFIX)
+                or not args.key.endswith(ARTIFACT_SUFFIX)
+            ):
+                raise BackupError("Invalid scheduled backup key")
+            artifact = Path(settings.backup_staging_dir) / args.key
+            print(json.dumps(publish_scheduled_backup(
+                artifact, list(dict.fromkeys(args.destinations)), Path(settings.appliance_data_dir) / "config",
+            )))
+            return 0
+
         provider_name = args.provider or settings.backup_provider
         service = BackupService(provider_from_settings(provider_name))
         if args.command == "create":
-            ensure_operation_space(Path(settings.backup_staging_dir), 512 * 1024 * 1024)
-            keys, workspace_metadata = asyncio.run(backup_metadata())
-            media = SelectedMediaRepository(get_image_storage(), keys)
             logger.info("backup started provider=%s", provider_name)
-            artifact = create_artifact(
-                Path(settings.backup_staging_dir),
-                PostgresBackup(settings.database_url),
-                media,
-                schema_revision(),
-                application_version(),
-                workspace_metadata,
-            )
+            artifact = create_snapshot(settings)
             verified = verify_artifact(artifact)
             stored = service.store(artifact)
             logger.info(
@@ -242,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "prune":
             print(json.dumps(service.prune(args.keep or settings.backup_retention_count)))
         return 0
-    except (BackupError, ValueError, OSError) as error:
+    except (RuntimeError, ValueError, OSError) as error:
         logger.error("%s", error)
         return 1
 

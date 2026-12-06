@@ -3,6 +3,7 @@ import { API_VERSION } from './types'
 export type ApiOptions = Omit<RequestInit, 'body'> & {
   baseUrl?: string
   body?: unknown
+  timeoutMs?: number
   token?: string
 }
 
@@ -16,12 +17,12 @@ export class ApiError extends Error {
 }
 
 export async function apiRequest<T>(path: string, options: ApiOptions = {}): Promise<T> {
-  const { baseUrl, body, headers, signal, token, ...requestOptions } = options
+  const { baseUrl, body, headers, signal, timeoutMs = REQUEST_TIMEOUT_MS, token, ...requestOptions } = options
   const apiBase = baseUrl ? `${baseUrl.replace(/\/$/, '')}/api/${API_VERSION}` : `/api/${API_VERSION}`
   const controller = new AbortController()
   const abort = () => controller.abort()
   signal?.addEventListener('abort', abort, { once: true })
-  const timeout = setTimeout(abort, REQUEST_TIMEOUT_MS)
+  const timeout = setTimeout(abort, timeoutMs)
   try {
     const response = await fetch(`${apiBase}${path}`, {
       ...requestOptions,

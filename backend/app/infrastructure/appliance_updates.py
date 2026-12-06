@@ -12,14 +12,15 @@ class ApplianceUpdateClient:
         self.socket_path = Path(socket_path)
 
     def request(self, operation: str, payload: dict | None = None) -> dict:
-        allowed = {"status", "check", "install", "storage.status", "storage.prepare",
+        allowed = {"status", "check", "install", "storage.status", "storage.setup", "storage.prepare",
                    "storage.migrate", "nas.enable", "nas.disable", "remote_admin.status",
                    "remote_admin.enable", "remote_admin.disable", "update_policy.status",
-                   "update_policy.set"}
+                   "update_policy.set", "backup.schedule", "backup.schedule.set",
+                   "printer.options", "printer.select"}
         if operation not in allowed:
             raise ValueError("Unsupported appliance update operation")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(65 if operation == "check" else 5)
+            client.settimeout({"check": 65, "printer.options": 20, "printer.select": 20}.get(operation, 5))
             client.connect(str(self.socket_path))
             wire_request = operation if payload is None else json.dumps({"operation": operation, **payload})
             client.sendall((wire_request + "\n").encode())

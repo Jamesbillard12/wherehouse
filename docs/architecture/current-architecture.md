@@ -49,6 +49,10 @@ explicit Brother raster transport uses its own protocol and is bound to the conf
 printer. A persistent host submission record prevents duplicate labels when the client retries
 the same operation. Successful submission reports the CUPS job ID.
 
+Owners choose the label destination in Settings. The privileged host resolves their selection
+against configured CUPS queues or current IPP discovery before it creates a driverless queue.
+The print service reads the selected queue with its existing restricted account.
+
 ## Deployment modes
 
 ### Self-hosted

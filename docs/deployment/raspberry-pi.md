@@ -37,6 +37,20 @@ Settings → System can check and install; the host operation continues while we
 
 See [Application OTA operations](application-ota.md) for building, publishing, recovery, and validation.
 
+## External drive setup
+
+An owner can set up a USB drive during first run or from **Settings → Storage**. Identify the
+drive by its model and capacity. A new selection requires explicit erasure confirmation.
+If WhereHouse recognizes a drive it already prepared, **Use prepared drive** resumes the setup
+without formatting again. The Pi owns the copy and verification so a browser disconnect during
+the restart does not stop the operation. Reopen **Storage** to see its status.
+
+The configured drive holds PostgreSQL, uploads, and local backups. The original SD data is
+retained, and the appliance mounts the external drive by filesystem UUID. If a previously
+installed appliance uses legacy Docker volumes for uploads or backups, update its host storage
+configuration and preserve those files before enabling this workflow. The host checks these
+mounts before permitting drive preparation or migration.
+
 ## Printer discovery
 
 Pi images install CUPS with USB and DNS-SD backends. CUPS runs on the host, keeps its package
@@ -72,8 +86,16 @@ Use a Pi image that includes the label print service. Application OTA can ship t
 changes. Installing the print socket, PDF renderer, and IPP readiness tools requires the
 corresponding appliance image.
 
+From **Settings → Printers**, an owner can select a configured USB or network CUPS queue or
+add a discovered driverless IPP printer. The app stores the selected queue on the appliance
+without changing the system's default printer. A newly added continuous-roll printer starts
+with a supported 30 mm page length when it advertises the loaded roll. A USB printer that needs
+a driver must already have its CUPS queue configured. The picker requires the updated appliance
+controller and host printing files.
+
 Connect a network printer to the Pi's LAN and enable IPP or AirPrint on the printer. The
-Pi can use Ethernet or Wi-Fi. From the Pi console or an existing owner-admin session, run
+Pi can use Ethernet or Wi-Fi. The legacy `wherehouse-labels` queue remains the default until
+an owner makes a selection. From the Pi console or an existing owner-admin session, run
 `ippfind --print` to find the printer's endpoint. Create a CUPS queue named `wherehouse-labels`
 with the advertised `ipp://` or `ipps://` URI. A USB printer can use a `usb://` queue with
 a compatible CUPS driver that defines the media and printable area.

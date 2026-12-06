@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     dropbox_app_secret: str | None = None
     dropbox_refresh_token: str | None = None
     dropbox_credential_file: str = "./.data/dropbox-backup-credentials.json"
-    dropbox_redirect_uri: str = "http://localhost:8000/api/v1/backups/providers/dropbox/callback"
+    dropbox_redirect_uri: str | None = None
     dropbox_backup_folder: str = "/WhereHouse/Backups"
     instance_id: str | None = None
     wherehouse_version: str | None = None

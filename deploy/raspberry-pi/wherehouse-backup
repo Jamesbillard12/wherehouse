@@ -7,6 +7,8 @@ compose="docker compose --env-file $root/config/appliance.env -f $base/docker-co
 
 case "${1:-}" in
   create)
+    exec 9>"$root/config/backup-run.lock"
+    flock -n 9 || { echo "Another backup is already running" >&2; exit 1; }
     $compose stop api
     trap '$compose start api' EXIT INT TERM
     $compose run --rm --no-deps api /app/.venv/bin/python -m app.application.backups.cli create --provider "${2:-local}"

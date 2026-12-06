@@ -6,6 +6,14 @@ from pathlib import Path
 
 BACKUP_FORMAT_VERSION = 1
 ARTIFACT_SUFFIX = ".whbackup"
+SCHEDULED_BACKUP_PREFIX = "wherehouse-scheduled-"
+
+
+@dataclass(frozen=True)
+class StorageCapacity:
+    total_bytes: int
+    used_bytes: int
+    free_bytes: int
 
 
 @dataclass(frozen=True)

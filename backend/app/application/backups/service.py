@@ -6,8 +6,8 @@ import tempfile
 from pathlib import Path
 
 from app.application.backups.artifact import DATABASE_NAME, extract_verified, verify_artifact
-from app.application.backups.errors import RestoreSafetyError
-from app.application.backups.models import StoredBackup, VerifiedBackup
+from app.application.backups.errors import BackupIntegrityError, RestoreSafetyError
+from app.application.backups.models import SCHEDULED_BACKUP_PREFIX, StoredBackup, VerifiedBackup
 from app.application.backups.ports import BackupProvider, DatabaseBackup, MediaRepository
 
 
@@ -38,6 +38,30 @@ class BackupService:
             self.provider.delete(backup.key)
             deleted.append(backup.key)
         return deleted
+
+    def store_scheduled(self, artifact: Path) -> StoredBackup:
+        if not artifact.name.startswith(SCHEDULED_BACKUP_PREFIX):
+            raise ValueError("Expected a scheduled backup")
+        expected = verify_artifact(artifact)
+        stored = self.provider.store(artifact, artifact.name)
+        with tempfile.TemporaryDirectory(prefix="wherehouse-check-backup-") as directory:
+            restored = self.retrieve(stored.key, Path(directory) / artifact.name)
+            if restored.backup_id != expected.backup_id:
+                raise BackupIntegrityError("The backup destination returned a different archive")
+        return stored
+
+    def prune_scheduled(self, verified_key: str, verified_keys: set[str], keep_last: int = 7) -> None:
+        if not verified_key.startswith(SCHEDULED_BACKUP_PREFIX) or keep_last < 1:
+            raise ValueError("Scheduled retention must retain the verified backup")
+        scheduled = [
+            backup.key for backup in self.list()
+            if backup.key in verified_keys and backup.key.startswith(SCHEDULED_BACKUP_PREFIX)
+        ]
+        if verified_key not in scheduled:
+            raise BackupIntegrityError("The verified backup is missing; scheduled retention was skipped")
+        previous = [key for key in scheduled if key != verified_key]
+        for key in previous[keep_last - 1:]:
+            self.delete(key)
 
     @staticmethod
     def restore(

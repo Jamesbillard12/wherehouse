@@ -55,6 +55,7 @@ export type BackupDestinationStatus = {
   last_successful_backup_at: string | null
   management: 'web' | 'cli'
   message: string | null
+  capacity?: { total_bytes: number; used_bytes: number; free_bytes: number } | null
 }
 
 export type BackupStatus = {
@@ -117,6 +118,7 @@ export type StorageDevice = {
 
 export type ApplianceStorageStatus = {
   schemaVersion: 1; primary: 'internal' | 'external'; filesystemUuid: string | null
+  device?: { id: string } | null
   phase: 'healthy' | 'low_space' | 'preparing' | 'prepared' | 'migrating' | 'unavailable' | 'failed'
   message: string; devices: StorageDevice[]; mountPoint: string | null
   usage: { totalBytes: number; usedBytes: number; freeBytes: number; percentUsed: number } | null
