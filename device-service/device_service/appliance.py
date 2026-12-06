@@ -5,14 +5,30 @@ import json
 import logging
 import socket
 from contextlib import suppress
+from typing import Literal, TypedDict
 
 from .cups import CupsDiscoveryProvider
-from .discovery import ClientDisconnected, DiscoveryUnavailable, device_payload, until_disconnect
+from .discovery import (
+    ClientDisconnected,
+    DevicePayload,
+    DiscoveryUnavailable,
+    device_payload,
+    until_disconnect,
+)
 
 logger = logging.getLogger(__name__)
 
 
-async def discovery_payload(provider: CupsDiscoveryProvider) -> dict:
+class DiscoveryResult(TypedDict):
+    status: Literal["ok"]
+    devices: list[DevicePayload]
+
+
+class DiscoveryError(TypedDict):
+    status: Literal["timeout", "unavailable"]
+
+
+async def discovery_payload(provider: CupsDiscoveryProvider) -> DiscoveryResult | DiscoveryError:
     try:
         devices = await provider.discover()
     except TimeoutError:

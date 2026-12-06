@@ -3,7 +3,7 @@ import logging
 from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Protocol
+from typing import Protocol, TypedDict
 
 logger = logging.getLogger("uvicorn.error.wherehouse.discovery")
 
@@ -51,7 +51,15 @@ async def until_disconnect[T, D](
         await asyncio.gather(discovery, disconnect, return_exceptions=True)
 
 
-def device_payload(device: DiscoveredDevice) -> dict:
+class DevicePayload(TypedDict):
+    id: str
+    name: str
+    connectionType: str
+    manufacturer: str | None
+    model: str | None
+
+
+def device_payload(device: DiscoveredDevice) -> DevicePayload:
     return {
         "id": device.id,
         "name": device.name,
