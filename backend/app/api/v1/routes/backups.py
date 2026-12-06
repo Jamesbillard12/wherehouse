@@ -7,7 +7,6 @@ import json
 import secrets
 import time
 from dataclasses import dataclass
-from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
 from urllib import error, parse, request
@@ -20,6 +19,7 @@ from sqlalchemy import select
 from app.api.dependencies import PrincipalDep, SessionDep
 from app.application.backups.artifact import create_artifact
 from app.application.backups.cli import (
+    application_version,
     canonical_media_keys,
     provider_from_settings,
     schema_revision,
@@ -115,6 +115,7 @@ def current_status():
                 management="cli",
                 configured=local_path.expanduser().is_dir(),
                 provider=local,
+                capacity=local.storage_capacity(),
             ),
         ]
     )
@@ -136,6 +137,9 @@ async def run_remote_backup(
     settings = get_settings()
     try:
         ensure_operation_space(Path(settings.backup_staging_dir), 512 * 1024 * 1024)
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    try:
         provider = provider_from_settings(provider_name)
         keys = await canonical_media_keys()
         workspace_metadata = await workspace_identities()
@@ -146,7 +150,7 @@ async def run_remote_backup(
             PostgresBackup(settings.database_url),
             media,
             schema_revision(),
-            version("wherehouse-api"),
+            application_version(),
             workspace_metadata,
         )
         stored = await asyncio.to_thread(BackupService(provider).store, artifact)

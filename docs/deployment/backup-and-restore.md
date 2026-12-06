@@ -39,7 +39,8 @@ The configuration is stored in `BACKUP_LOCAL_CONFIG_FILE` (default
 `./.data/local-backup-destination.json`) with mode `0600`. `BACKUP_LOCAL_DIR` remains a deployment
 environment fallback when no saved configuration exists. The `destinations` command reports the raw
 path, mount/write health, and available bytes to the server administrator; authenticated client status
-receives only the friendly label and health state.
+receives the friendly label, health state, and used, available, and total bytes for the
+configured backup filesystem.
 
 Writes use a hidden `.incomplete` sibling, check available bytes, flush/fsync, and atomically rename.
 Missing mounts, insufficient space, permission errors, disconnect/write failures, and missing objects

@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Literal
 
 from app.application.backups.errors import BackupProviderError
+from app.application.backups.models import StorageCapacity
 from app.application.backups.ports import BackupProvider
 
 DestinationKind = Literal["local", "remote"]
@@ -22,6 +23,7 @@ class BackupDestinationStatus:
     last_successful_backup_at: datetime | None
     management: Literal["web", "cli"]
     message: str | None = None
+    capacity: StorageCapacity | None = None
 
     def public_dict(self) -> dict:
         return asdict(self)
@@ -42,6 +44,7 @@ def destination_status(
     management: Literal["web", "cli"],
     configured: bool,
     provider: BackupProvider | None,
+    capacity: StorageCapacity | None = None,
 ) -> BackupDestinationStatus:
     if not configured or provider is None:
         return BackupDestinationStatus(
@@ -60,6 +63,7 @@ def destination_status(
             None,
             management,
             "The destination could not be reached or authorized.",
+            capacity,
         )
     return BackupDestinationStatus(
         kind,
@@ -70,7 +74,8 @@ def destination_status(
         False,
         backups[0].modified_at if backups else None,
         management,
-        None if backups else "Connected; no successful backup is available yet.",
+        None if backups else "No successful backup recorded yet.",
+        capacity,
     )
 
 

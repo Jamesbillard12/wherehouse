@@ -55,6 +55,7 @@ export type BackupDestinationStatus = {
   last_successful_backup_at: string | null
   management: 'web' | 'cli'
   message: string | null
+  capacity?: { total_bytes: number; used_bytes: number; free_bytes: number } | null
 }
 
 export type BackupStatus = {

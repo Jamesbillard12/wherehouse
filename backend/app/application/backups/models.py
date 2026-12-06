@@ -9,6 +9,13 @@ ARTIFACT_SUFFIX = ".whbackup"
 
 
 @dataclass(frozen=True)
+class StorageCapacity:
+    total_bytes: int
+    used_bytes: int
+    free_bytes: int
+
+
+@dataclass(frozen=True)
 class StoredBackup:
     key: str
     size: int

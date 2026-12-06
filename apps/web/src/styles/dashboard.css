@@ -93,13 +93,14 @@
 .backup-destination-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .backup-destination-header > div { display: grid; gap: 0.25rem; }
 .backup-destination-header strong { font-size: 1rem; }
-.backup-destination-header small, .backup-destination-management { color: var(--muted-text); font-size: 0.75rem; }
-.backup-destination-management { margin: -0.5rem 0 0; }
+.backup-destination-header small { color: var(--muted-text); font-size: 0.75rem; }
 .backup-state { display: inline-flex; align-items: center; min-height: 26px; border: 1px solid transparent; border-radius: 999px; padding: 0.25rem 0.65rem; font-size: 0.7rem; font-weight: 800; line-height: 1; white-space: nowrap; }
 .backup-state.connected { border-color: #a7d7bd; background: #e9f7ef; color: #167443; }
 .backup-state.not-connected { border-color: #d8deea; background: #f4f6f9; color: #596579; }
 .backup-state.needs-attention { border-color: #f3c7a7; background: #fff3e8; color: #9a4b12; }
-.backup-destination-actions { display: flex; flex-wrap: wrap; gap: 0.65rem; }
+.backup-destination-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
+.backup-storage-usage { display: grid; gap: 0.4rem; font-size: 0.85rem; color: var(--muted-text); }
+.backup-storage-usage meter { width: 100%; height: 0.75rem; }
 .backup-restore-card { margin-top: 1.25rem; }
 .add-workspace-form { margin-bottom: 1rem; }
 .add-workspace-form .primary-button { justify-self: start; }

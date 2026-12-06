@@ -1,5 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+
+import type { BackupStatus } from "@wherehouse/api-client";
 
 import { BackupStatusPanel } from "./SettingsView";
 
@@ -30,12 +32,13 @@ const status = (
 });
 
 describe("BackupStatusPanel", () => {
-  it("renders provider-neutral connected status and last success", () => {
+  it("shows connected status and aligned backup and management actions", () => {
+    const manage = vi.fn();
     render(
       <BackupStatusPanel
         isOwner
         onConnect={vi.fn()}
-        onDisconnect={vi.fn()}
+        onManageConnection={manage}
         onRun={vi.fn()}
         running={false}
         status={status("connected", "2026-09-02T21:14:00Z")}
@@ -45,9 +48,13 @@ describe("BackupStatusPanel", () => {
     expect(screen.getByText("Connected")).toBeInTheDocument();
     expect(screen.getByText("Connected")).toHaveClass("backup-state", "connected");
     expect(screen.getByText(/Last successful backup:/)).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Back up now" }),
-    ).toBeInTheDocument();
+    const backup = screen.getByRole("button", { name: "Back up now" });
+    const manageButton = screen.getByRole("button", { name: "Manage connection" });
+    expect(backup).toHaveClass("h-9");
+    expect(manageButton).toHaveClass("h-9");
+    fireEvent.click(manageButton);
+    expect(manage).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: /disconnect|remove|reconnect/i })).toBeNull();
   });
 
   it("renders disconnected and needs-attention states without secrets", () => {
@@ -55,7 +62,7 @@ describe("BackupStatusPanel", () => {
       <BackupStatusPanel
         isOwner
         onConnect={vi.fn()}
-        onDisconnect={vi.fn()}
+        onManageConnection={vi.fn()}
         onRun={vi.fn()}
         running={false}
         status={status("not_configured")}
@@ -73,7 +80,7 @@ describe("BackupStatusPanel", () => {
       <BackupStatusPanel
         isOwner
         onConnect={vi.fn()}
-        onDisconnect={vi.fn()}
+        onManageConnection={vi.fn()}
         onRun={vi.fn()}
         running={false}
         status={status("needs_attention")}
@@ -81,13 +88,31 @@ describe("BackupStatusPanel", () => {
     );
     expect(screen.getByText("Needs attention")).toBeInTheDocument();
     expect(screen.getByText("Needs attention")).toHaveClass("backup-state", "needs-attention");
-    expect(screen.getByText(/Reconnect or reauthorize/)).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Reauthorize" }),
+      screen.getByRole("button", { name: "Reauthorize Dropbox" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Disconnect" }),
+      screen.getByRole("button", { name: "Manage connection" }),
     ).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/token|secret/i);
   });
+
+  it("reports used and available space for the local backup filesystem", () => {
+    const fixture: BackupStatus = status("connected");
+    fixture.destinations.push({
+      ...fixture.destinations[0],
+      provider: "local",
+      kind: "local",
+      display_name: "External storage",
+      management: "cli",
+      capacity: { total_bytes: 2_000_000_000_000, used_bytes: 500_000_000_000, free_bytes: 1_500_000_000_000 },
+    });
+    render(<BackupStatusPanel isOwner status={fixture} running={false}
+      onConnect={vi.fn()} onManageConnection={vi.fn()} onRun={vi.fn()} />);
+    expect(screen.getByText("Available")).toBeInTheDocument();
+    expect(screen.getByText("500 GB used of 2 TB")).toBeInTheDocument();
+    expect(screen.getByText("1.5 TB available")).toBeInTheDocument();
+    expect(screen.getByRole("meter", { name: "Storage space used" })).toHaveAttribute("value", "500000000000");
+  });
+
 });

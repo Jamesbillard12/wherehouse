@@ -47,6 +47,7 @@ import QRCode from "qrcode";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
@@ -334,6 +335,8 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
   const [authorization, setAuthorization] = useState<Awaited<ReturnType<typeof connectDropbox>> | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [running, setRunning] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
+  const [managingConnection, setManagingConnection] = useState(false);
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const refresh = () =>
@@ -346,11 +349,13 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
   async function run() {
     setRunning(true);
     setError(null);
+    setBackupFeedback(null);
     try {
       await runRemoteBackup(token, "dropbox");
+      setBackupFeedback({ tone: "success", message: "Backup saved to Dropbox." });
       await refresh();
     } catch (reason) {
-      setError(message(reason));
+      setBackupFeedback({ tone: "error", message: message(reason) });
       await refresh();
     } finally {
       setRunning(false);
@@ -375,6 +380,7 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
     setError(null);
     try {
       await disconnectDropbox(token);
+      setBackupFeedback(null);
       await refresh();
       setConfirmingDisconnect(false);
     } catch (reason) {
@@ -395,7 +401,8 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
         <BackupStatusPanel
           isOwner={isOwner}
           onConnect={() => void connect()}
-          onDisconnect={() => setConfirmingDisconnect(true)}
+          onManageConnection={() => setManagingConnection(true)}
+          backupFeedback={backupFeedback}
           onRun={() => void run()}
           running={running}
           status={status}
@@ -409,7 +416,22 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
       {authorization ? <DropboxConnectDialog authorization={authorization} token={token}
         onClose={() => setAuthorization(null)}
         onConnected={() => { setAuthorization(null); void refresh(); }} /> : null}
-      <ConfirmDialog busy={disconnecting} confirmLabel="Disconnect Dropbox" description="Automatic remote backups to Dropbox will stop. Existing backup files in Dropbox are not deleted." destructive error={error} onCancel={() => { setConfirmingDisconnect(false); setError(null); }} onConfirm={disconnect} open={confirmingDisconnect} title="Disconnect Dropbox?" />
+      <Dialog open={managingConnection} onOpenChange={setManagingConnection}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Manage Dropbox connection</DialogTitle>
+            <DialogDescription>Reconnect if you need to authorize Dropbox again, or remove this connection from WhereHouse.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setManagingConnection(false); void connect(); }}>Reconnect Dropbox</Button>
+            <Button variant="destructive" onClick={() => { setManagingConnection(false); setError(null); setConfirmingDisconnect(true); }}>Remove connection</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog busy={disconnecting} confirmLabel="Remove connection"
+        description="WhereHouse will stop using this Dropbox connection. Existing backup files remain in Dropbox."
+        destructive error={error} onCancel={() => { setConfirmingDisconnect(false); setError(null); }}
+        onConfirm={disconnect} open={confirmingDisconnect} title="Remove Dropbox connection?" />
       <div className="settings-card backup-restore-card">
         <h3>Restore</h3>
         <p className="muted">
@@ -422,27 +444,35 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
   );
 }
 
+function formatStorageBytes(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const unit = bytes > 0 ? Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1) : 0;
+  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(bytes / 1000 ** unit)} ${units[unit]}`;
+}
+
 export function BackupStatusPanel({
   isOwner,
   onConnect,
-  onDisconnect,
+  onManageConnection,
   onRun,
+  backupFeedback,
   running,
   status,
 }: {
   isOwner: boolean;
   onConnect: () => void;
-  onDisconnect: () => void;
+  onManageConnection: () => void;
   onRun: () => void;
+  backupFeedback?: { tone: "success" | "error"; message: string } | null;
   running: boolean;
   status: BackupStatus;
 }) {
-  const stateLabel = (state: BackupStatus["destinations"][number]["state"]) =>
+  const stateLabel = ({ kind, state }: BackupStatus["destinations"][number]) =>
     state === "not_configured"
-      ? "Not connected"
+      ? (kind === "remote" ? "Not connected" : "Not configured")
       : state === "needs_attention" || state === "unavailable"
         ? "Needs attention"
-        : "Connected";
+        : (kind === "remote" ? "Connected" : "Available");
   const stateClass = (state: BackupStatus["destinations"][number]["state"]) =>
     state === "connected"
       ? "connected"
@@ -462,56 +492,51 @@ export function BackupStatusPanel({
               <small>
                 {destination.kind === "remote"
                   ? "Remote backup"
-                  : "Server-local backup"}
+                  : "Local backup"}
               </small>
             </div>
             <span
               className={`backup-state ${stateClass(destination.state)}`}
             >
-              {stateLabel(destination.state)}
+              {stateLabel(destination)}
             </span>
           </div>
-          <p className="muted backup-destination-management">
-            {destination.management === "cli"
-              ? "Configured by the server administrator"
-              : "Managed from web settings"}
-          </p>
+          {destination.capacity && destination.capacity.total_bytes > 0 ? (
+            <div className="backup-storage-usage">
+              <span>{formatStorageBytes(destination.capacity.used_bytes)} used of {formatStorageBytes(destination.capacity.total_bytes)}</span>
+              <meter aria-label="Storage space used" min={0}
+                max={destination.capacity.total_bytes} value={destination.capacity.used_bytes} />
+              <span>{formatStorageBytes(destination.capacity.free_bytes)} available</span>
+            </div>
+          ) : null}
           <p>
             {destination.last_successful_backup_at
               ? `Last successful backup: ${formatDate(destination.last_successful_backup_at)}`
-              : (destination.message ?? "No successful backup recorded.")}
+              : (destination.configured && destination.state === "connected"
+                ? "No successful backup recorded yet."
+                : destination.message ?? "Choose a backup destination to get started.")}
           </p>
-          <div className="backup-destination-actions">
-            {destination.kind === "remote" &&
-            destination.configured &&
-            isOwner ? (
-              <>
-              <Button
-                className="primary-button compact"
-                disabled={running}
-                onClick={onRun}
-              >
-                {running ? "Backing up…" : "Back up now"}
-              </Button>
-              <Button className="compact" onClick={onConnect}>
-                {destination.needs_attention ? "Reauthorize" : "Reconnect"}
-              </Button>
-              <Button className="danger-button compact" onClick={onDisconnect}>
-                Disconnect
-              </Button>
-              </>
-            ) : null}
-            {destination.kind === "remote" &&
-            !destination.configured &&
-            isOwner ? (
-              <Button className="primary-button compact" onClick={onConnect}>
-                Connect Dropbox
-              </Button>
-            ) : null}
-          </div>
-          {destination.needs_attention ? (
-            <StatusMessage tone="warning">Reconnect or reauthorize Dropbox.</StatusMessage>
+          {destination.kind === "remote" && isOwner ? (
+            <div className="backup-destination-actions">
+              {destination.state === "connected" ? (
+                <Button size="lg" pending={running} onClick={onRun}>
+                  {running ? "Backing up…" : "Back up now"}
+                </Button>
+              ) : (
+                <Button size="lg" onClick={onConnect}>
+                  {destination.configured ? "Reauthorize Dropbox" : "Connect Dropbox"}
+                </Button>
+              )}
+              {destination.configured && (
+                <Button size="lg" variant="outline" disabled={running} onClick={onManageConnection}>
+                  Manage connection
+                </Button>
+              )}
+            </div>
           ) : null}
+          {destination.provider === "dropbox" && backupFeedback
+            ? <StatusMessage tone={backupFeedback.tone}>{backupFeedback.message}</StatusMessage>
+            : null}
         </article>
       ))}
     </div>

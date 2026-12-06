@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -93,3 +94,42 @@ async def test_manual_dropbox_connect_requires_initiating_owner_and_one_time_cod
     with pytest.raises(Exception) as replay:
         await backups.complete_dropbox(body, principal(), OwnerSession())
     assert replay.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_web_backup_uses_appliance_version_without_package_metadata(monkeypatch, tmp_path):
+    settings = Settings(backup_staging_dir=str(tmp_path))
+    monkeypatch.setenv("WHEREHOUSE_VERSION", "0.1.11")
+    monkeypatch.setattr(backups, "get_settings", lambda: settings)
+    monkeypatch.setattr(backups, "ensure_operation_space", Mock())
+    monkeypatch.setattr(backups, "provider_from_settings", Mock())
+    monkeypatch.setattr(backups, "canonical_media_keys", AsyncMock(return_value=[]))
+    monkeypatch.setattr(backups, "workspace_identities", AsyncMock(return_value=[]))
+    monkeypatch.setattr(backups, "get_image_storage", Mock())
+    monkeypatch.setattr(backups, "schema_revision", lambda: "head")
+    artifact = Mock()
+    monkeypatch.setattr(backups, "create_artifact", artifact)
+    service = Mock()
+    service.return_value.store.return_value = SimpleNamespace(key="test.whbackup", size=100)
+    monkeypatch.setattr(backups, "BackupService", service)
+
+    result = await backups.run_remote_backup("dropbox", principal(), OwnerSession())
+
+    assert result == {"key": "test.whbackup", "size": 100}
+    assert artifact.call_args.args[4] == "0.1.11"
+    service.return_value.store.assert_called_once_with(artifact.return_value)
+
+
+@pytest.mark.asyncio
+async def test_insufficient_staging_space_returns_an_actionable_error(monkeypatch):
+    monkeypatch.setattr(
+        backups, "ensure_operation_space", Mock(side_effect=RuntimeError("Insufficient free space"))
+    )
+    artifact = Mock()
+    monkeypatch.setattr(backups, "create_artifact", artifact)
+
+    with pytest.raises(Exception) as failure:
+        await backups.run_remote_backup("dropbox", principal(), OwnerSession())
+    assert failure.value.status_code == 503
+    assert failure.value.detail == "Insufficient free space"
+    artifact.assert_not_called()

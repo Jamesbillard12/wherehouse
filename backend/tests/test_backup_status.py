@@ -3,6 +3,8 @@ from datetime import UTC, datetime
 from app.application.backups.errors import BackupProviderError
 from app.application.backups.models import StoredBackup
 from app.application.backups.status import destination_status, summarize
+from app.infrastructure.backups import LocalBackupProvider
+from app.schemas.backups import BackupDestinationStatusRead
 
 
 class Provider:
@@ -68,3 +70,26 @@ def test_configured_destination_without_backup_is_due() -> None:
     )
     assert remote.state == "connected"
     assert summarize([remote]).overall == "backup_due"
+
+
+
+def test_reports_capacity_from_the_configured_local_backup_path(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    path = tmp_path / "backup-destination"
+    path.mkdir()
+    provider = LocalBackupProvider(path)
+
+    def disk_usage(root):
+        assert root == path
+        return SimpleNamespace(total=1000, used=125, free=850)
+
+    monkeypatch.setattr("app.infrastructure.backups.local.shutil.disk_usage", disk_usage)
+    destination = destination_status(
+        kind="local", provider_name="local", display_name="External storage", management="cli",
+        configured=True, provider=provider, capacity=provider.storage_capacity(),
+    )
+    public = BackupDestinationStatusRead.model_validate(destination, from_attributes=True)
+    assert public.capacity.model_dump() == {"total_bytes": 1000, "used_bytes": 125, "free_bytes": 850}
+    assert str(path) not in public.model_dump_json()
+    assert LocalBackupProvider(tmp_path / "missing").storage_capacity() is None
