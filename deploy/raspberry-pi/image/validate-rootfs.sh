@@ -30,6 +30,15 @@ for unit in wherehouse.service wherehouse-update.service wherehouse-avahi.servic
   require_enabled "$unit"
 done
 require_enabled docker.service
+require_enabled cups.socket
+require_enabled wherehouse-printer-discovery.socket
+require_file /etc/systemd/system/wherehouse-printer-discovery@.service
+require_file /opt/wherehouse/device-service/device_service/appliance.py
+require_executable /usr/sbin/lpinfo
+require_executable /usr/lib/cups/backend/usb
+require_executable /usr/lib/cups/backend/dnssd
+grep -q '^    Require user @SYSTEM wherehouse-printers$' "$rootfs/etc/cups/cupsd.conf" ||
+  fail "CUPS discovery authorization is missing"
 require_file /usr/sbin/sshd
 if find "$rootfs/etc/ssh" -maxdepth 1 -type f -name 'ssh_host_*_key' -print -quit | grep -q .; then
   fail "image contains an SSH host private key"

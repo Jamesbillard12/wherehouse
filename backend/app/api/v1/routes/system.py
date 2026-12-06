@@ -4,14 +4,35 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from app.api.dependencies import PrincipalDep, SessionDep
+from app.api.dependencies import PrincipalDep, SessionDep, require_workspace_access
 from app.api.v1.routes.backups import require_instance_owner
 from app.application.system.status import read_system_status
 from app.core.config import get_settings
 from app.infrastructure.appliance_updates import ApplianceUpdateClient
+from app.infrastructure.printer_discovery import read_printer_discovery
 from app.models import WorkspaceMembership, WorkspaceRole
+from app.schemas.printers import PrinterDiscoveryRead
 
 router = APIRouter()
+
+
+@router.get("/system/printers/discovery")
+async def discover_printers(principal: PrincipalDep, session: SessionDep) -> PrinterDiscoveryRead:
+    if principal.device_workspace_id is not None:
+        await require_workspace_access(principal.device_workspace_id, principal, session, owner=True)
+    else:
+        await require_instance_owner(principal, session)
+    try:
+        payload = await read_printer_discovery(get_settings().printer_discovery_socket)
+        if payload.get("status") == "timeout":
+            raise TimeoutError
+        if payload.get("status") != "ok":
+            raise ValueError("Printer discovery failed")
+        return PrinterDiscoveryRead.model_validate(payload)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Printer discovery timed out") from exc
+    except (OSError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Printer discovery is unavailable") from exc
 
 
 @router.get("/system/status")

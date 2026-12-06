@@ -1,0 +1,18 @@
+[Unit]
+Description=WhereHouse read-only CUPS discovery
+Wants=cups.socket
+After=cups.socket
+
+[Service]
+User=wherehouse-printers
+WorkingDirectory=/opt/wherehouse/device-service
+ExecStart=/usr/bin/python3 -B -m device_service.appliance
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=15s
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX

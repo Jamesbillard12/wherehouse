@@ -72,6 +72,16 @@ export type StorageHealth = {
   message: string
 }
 
+export type PrinterDiscovery = {
+  devices: {
+    id: string
+    name: string
+    connectionType: 'Usb' | 'Network'
+    manufacturer: string | null
+    model: string | null
+  }[]
+}
+
 export type SystemStatus = {
   ready: boolean
   initialized: boolean

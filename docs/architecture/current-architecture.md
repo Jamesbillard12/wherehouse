@@ -28,12 +28,19 @@ The core rule is: **clients talk to a versioned API and do not care where that A
 - Object storage: local filesystem or S3-compatible provider
 - API contract: OpenAPI-generated TypeScript client
 
-## Device discovery prototype
+## Printer discovery
 
-The [standalone Python discovery service](../../device-service/README.md) preserves the
-legacy device discovery API and simulated printer provider. It runs independently of the
-main application and its paired-device API. The discovery prototype has its own optional
-Compose configuration and does not run in the default application or appliance stack.
+The Python device service owns printer discovery and can use either its simulated provider or the
+CUPS provider. Its [standalone HTTP adapter](../../device-service/README.md) remains opt-in for
+development. The appliance runs the same CUPS provider through a socket-activated host adapter.
+The main API authenticates the caller and authorizes owner access before opening that socket. A
+paired client's owner membership is checked in its paired workspace. Discovery describes hardware
+visible to the appliance. The paired-device API continues to manage application credentials.
+
+CUPS manages USB access and LAN discovery on the host. The application container can request a
+scan through the restricted Unix socket. The host adapter runs under a dedicated user whose CUPS
+policy grants the device-enumeration operation. See [Pi printer discovery](../deployment/raspberry-pi.md#printer-discovery)
+for API semantics, configuration persistence, and hardware validation.
 
 ## Deployment modes
 

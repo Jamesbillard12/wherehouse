@@ -10,6 +10,7 @@ mmdebstrap:
     - avahi-daemon
     - ca-certificates
     - curl
+    - cups
     - docker.io
     - docker-cli
     - docker-compose
@@ -18,6 +19,7 @@ mmdebstrap:
     - openssh-server
     - openssl
     - parted
+    - python3
     - rsync
     - samba
     - sudo
