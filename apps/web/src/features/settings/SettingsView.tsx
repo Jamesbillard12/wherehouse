@@ -39,6 +39,7 @@ import {
   Info,
   Laptop,
   Palette,
+  Printer,
   Shield,
   RefreshCw,
   Smartphone,
@@ -61,6 +62,7 @@ import type { SettingsSection } from "../../shared/utils/navigation";
 import { ExternalDriveSetup, useExternalDriveSetup } from "../storage/ExternalDriveSetup";
 import { BackupScheduleCard } from "./BackupScheduleCard";
 import { DropboxConnectDialog } from "./DropboxConnectDialog";
+import { PrinterSettings } from "./PrinterSettings";
 
 const sections: { id: SettingsSection; label: string; icon: typeof House }[] = [
   { id: "account", label: "Account", icon: CircleUserRound },
@@ -68,6 +70,7 @@ const sections: { id: SettingsSection; label: string; icon: typeof House }[] = [
   { id: "storage", label: "Storage", icon: HardDrive },
   { id: "network-storage", label: "Network Storage", icon: Network },
   { id: "backups", label: "Backup & Restore", icon: Cloud },
+  { id: "printers", label: "Printers", icon: Printer },
   { id: "system", label: "System", icon: RefreshCw },
   { id: "preferences", label: "Preferences", icon: Palette },
   { id: "privacy", label: "Data & Privacy", icon: Shield },
@@ -134,6 +137,8 @@ export function SettingsView({
             <StorageSettings isOwner={isOwner} token={token} />
           ) : section === "network-storage" ? (
             <NetworkStorageSettings isOwner={isOwner} token={token} />
+          ) : section === "printers" ? (
+            isOwner ? <PrinterSettings token={token} /> : <StatusMessage>Only an owner can select the label printer.</StatusMessage>
           ) : section === "system" ? (
             <SystemSettings isOwner={isOwner} token={token} />
           ) : section === "preferences" ? (

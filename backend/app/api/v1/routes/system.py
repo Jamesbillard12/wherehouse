@@ -17,12 +17,16 @@ from app.schemas.printers import PrinterDiscoveryRead
 router = APIRouter()
 
 
-@router.get("/system/printers/discovery")
-async def discover_printers(principal: PrincipalDep, session: SessionDep) -> PrinterDiscoveryRead:
+async def require_printer_owner(principal: PrincipalDep, session: SessionDep) -> None:
     if principal.device_workspace_id is not None:
         await require_workspace_access(principal.device_workspace_id, principal, session, owner=True)
     else:
         await require_instance_owner(principal, session)
+
+
+@router.get("/system/printers/discovery")
+async def discover_printers(principal: PrincipalDep, session: SessionDep) -> PrinterDiscoveryRead:
+    await require_printer_owner(principal, session)
     try:
         payload = await read_printer_discovery(get_settings().printer_discovery_socket)
         if payload.get("status") == "timeout":
@@ -99,6 +103,10 @@ async def require_appliance_owner(principal: PrincipalDep, session: SessionDep) 
     await require_instance_owner(principal, session)
 
 
+class PrinterSelectionRequest(BaseModel):
+    printer_id: str = Field(min_length=1, max_length=133)
+
+
 class BackupScheduleRequest(BaseModel):
     frequency: Literal["off", "daily", "weekly"]
     time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -169,6 +177,18 @@ async def update_policy(principal: PrincipalDep) -> dict:
 async def set_update_policy(body: UpdatePolicyRequest, principal: PrincipalDep, session: SessionDep) -> dict:
     await require_instance_owner(principal, session)
     return await appliance_request("update_policy.set", {"policy": body.policy})
+
+
+@router.get("/system/printers/options")
+async def printer_options(principal: PrincipalDep, session: SessionDep) -> dict:
+    await require_printer_owner(principal, session)
+    return await appliance_request("printer.options")
+
+
+@router.put("/system/printers/selection")
+async def select_printer(body: PrinterSelectionRequest, principal: PrincipalDep, session: SessionDep) -> dict:
+    await require_printer_owner(principal, session)
+    return await appliance_request("printer.select", {"printerId": body.printer_id})
 
 
 @router.get("/system/backup-schedule")

@@ -17,9 +17,9 @@ from .cups import CupsDiscoveryProvider
 from .discovery import ConnectionType, DiscoveryUnavailable, device_payload
 from .label_layout import Label, LabelMedia, label_drawing, preview_png, render_pdf
 from .print_capabilities import PrinterCapabilities, ipp_attributes, printer_capabilities
+from .printer_preferences import DEFAULT_QUEUE as QUEUE
+from .printer_preferences import RASTER_QUEUE, selected_queue
 
-QUEUE = "wherehouse-labels"
-RASTER_QUEUE = "wherehouse-labels-raster"
 CUPS_SOCKET = "/run/cups/cups.sock"
 READY_TEST = Path(__file__).with_name("printer-ready.test")
 QR_PAYLOAD = re.compile(r"wherehouse://identify/v1/idn_[A-Za-z0-9_-]{1,60}")
@@ -69,13 +69,13 @@ def render_raster_labels(
 
 
 def queue_uri(output: str, queue: str) -> str | None:
-    match = re.search(rf"^device for {queue}: (\S+)$", output, re.MULTILINE)
+    match = re.search(rf"^device for {re.escape(queue)}: (\S+)$", output, re.MULTILINE)
     return match.group(1) if match else None
 
 
-async def queue_capabilities() -> tuple[str, PrinterCapabilities | None]:
+async def queue_capabilities(queue: str = QUEUE) -> tuple[str, PrinterCapabilities | None]:
     code, output = await command(
-        "lpstat", "-h", CUPS_SOCKET, "-p", QUEUE, "-a", QUEUE, "-v", QUEUE, timeout=2
+        "lpstat", "-h", CUPS_SOCKET, "-p", queue, "-a", queue, "-v", queue, timeout=2
     )
     if code != 0:
         code, status = await command("lpstat", "-h", CUPS_SOCKET, "-r", timeout=2)
@@ -84,10 +84,10 @@ async def queue_capabilities() -> tuple[str, PrinterCapabilities | None]:
         )
         return readiness, None
     if not re.search(
-        rf"^printer {QUEUE} (?:is idle|is ready|now printing)\b", output, re.MULTILINE
-    ) or not re.search(rf"^{QUEUE} accepting requests\b", output, re.MULTILINE):
+        rf"^printer {re.escape(queue)} (?:is idle|is ready|now printing)\b", output, re.MULTILINE
+    ) or not re.search(rf"^{re.escape(queue)} accepting requests\b", output, re.MULTILINE):
         return "offline", None
-    endpoint = queue_uri(output, QUEUE)
+    endpoint = queue_uri(output, queue)
     uri = urlsplit(endpoint or "")
     attributes = {}
     if uri.scheme in {"ipp", "ipps"} and uri.hostname and uri.username is None:
@@ -110,12 +110,14 @@ async def queue_capabilities() -> tuple[str, PrinterCapabilities | None]:
         "-fsS",
         "--unix-socket",
         CUPS_SOCKET,
-        f"http://localhost/printers/{QUEUE}.ppd",
+        f"http://localhost/printers/{queue}.ppd",
         timeout=2,
     )
     capabilities = printer_capabilities(ppd if code == 0 else "", attributes)
     if capabilities.media is None and not (
-        capabilities.brother_raster and os.environ.get("WHEREHOUSE_LABEL_RASTER_STOCK")
+        queue == QUEUE
+        and capabilities.brother_raster
+        and os.environ.get("WHEREHOUSE_LABEL_RASTER_STOCK")
     ):
         return "not_configured", None
     return "ready", capabilities
@@ -180,10 +182,11 @@ def valid_label(label: Label) -> bool:
 async def preview_label(label: Label) -> dict:
     if not valid_label(label):
         return {"status": "invalid"}
-    readiness, capabilities = await queue_capabilities()
+    queue = selected_queue()
+    readiness, capabilities = await queue_capabilities(queue)
     if capabilities is None:
         return {"status": readiness}
-    stock_name = os.environ.get("WHEREHOUSE_LABEL_RASTER_STOCK")
+    stock_name = os.environ.get("WHEREHOUSE_LABEL_RASTER_STOCK") if queue == QUEUE else None
     if stock_name:
         if not capabilities.brother_raster or not await raster_queue_ready():
             return {"status": "unavailable"}
@@ -218,15 +221,16 @@ async def print_labels(operation_id: str, labels: tuple[Label, ...], ledger: Pat
         if result := existing_result(db, operation_id, fingerprint):
             return result
 
+        queue = selected_queue()
         try:
-            readiness, capabilities = await queue_capabilities()
+            readiness, capabilities = await queue_capabilities(queue)
         except (OSError, TimeoutError):
             readiness, capabilities = "unavailable", None
         if capabilities is None:
             return await discovery_result(readiness)
 
         cutting = CutSettings.from_environment()
-        stock_name = os.environ.get("WHEREHOUSE_LABEL_RASTER_STOCK")
+        stock_name = os.environ.get("WHEREHOUSE_LABEL_RASTER_STOCK") if queue == QUEUE else None
         with TemporaryDirectory() as directory:
             if stock_name:
                 if not capabilities.brother_raster or not await raster_queue_ready():
@@ -236,7 +240,6 @@ async def print_labels(operation_id: str, labels: tuple[Label, ...], ledger: Pat
                 path = Path(directory) / "labels.raster"
                 render_raster_labels(labels, path, raster_stock(stock_name), cutting)
             else:
-                queue = QUEUE
                 if capabilities.media is None:
                     return {"status": "not_configured"}
                 options = ("-o", "print-scaling=none", *capabilities.cut_options(cutting))
@@ -271,7 +274,11 @@ async def print_labels(operation_id: str, labels: tuple[Label, ...], ledger: Pat
                 )
             except (OSError, TimeoutError):
                 return {"status": "uncertain"}
-            match = re.search(rf"request id is ({queue}-[0-9]+)\b", output) if code == 0 else None
+            match = (
+                re.search(rf"request id is ({re.escape(queue)}-[0-9]+)\b", output)
+                if code == 0
+                else None
+            )
             if match is None:
                 return {"status": "uncertain"}
             job_id = match.group(1)

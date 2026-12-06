@@ -221,3 +221,23 @@ def test_generic_model_cannot_receive_brother_raster(monkeypatch, tmp_path):
         label_printing.print_labels(OPERATION_ID, (LABEL,), tmp_path / "jobs.db")
     ) == {"status": "unavailable"}
     command.assert_not_called()
+
+
+def test_selected_printer_drives_preview_and_submission_without_legacy_raster(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("WHEREHOUSE_LABEL_RASTER_STOCK", "62x30-roll")
+    monkeypatch.setattr(label_printing, "selected_queue", lambda: "another-printer")
+    capabilities = AsyncMock(return_value=("ready", CAPABILITIES))
+    monkeypatch.setattr(label_printing, "queue_capabilities", capabilities)
+    monkeypatch.setattr(label_printing, "preview_png", Mock(return_value=b"preview"))
+    monkeypatch.setattr(label_printing, "render_pdf", Mock())
+    command = AsyncMock(return_value=(0, "request id is another-printer-5 (1 file)"))
+    monkeypatch.setattr(label_printing, "command", command)
+
+    assert asyncio.run(label_printing.preview_label(LABEL))["status"] == "ready"
+    result = asyncio.run(label_printing.print_labels(OPERATION_ID, (LABEL,), tmp_path / "ledger"))
+    assert result == {"status": "queued", "jobId": "another-printer-5"}
+    assert [args.args for args in capabilities.await_args_list] == [("another-printer",)] * 2
+    assert command.await_args.args[4] == "another-printer"
+    assert "raw" not in command.await_args.args

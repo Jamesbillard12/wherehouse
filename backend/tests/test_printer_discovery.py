@@ -97,3 +97,24 @@ async def test_printer_discovery_socket_contract(api, monkeypatch, payload, stat
     writer.close.assert_called_once()
     connect.side_effect = FileNotFoundError
     assert (await client.get(PATH)).status_code == 503
+
+
+async def test_printer_selection_is_owner_only_and_passes_an_id_to_the_host(api, monkeypatch):
+    app, session, client = api
+    path = "/api/v1/system/printers/selection"
+    payload = {"printer_id": "queue:label-printer"}
+    request = AsyncMock(return_value={"selectedId": payload["printer_id"]})
+    monkeypatch.setattr(system, "appliance_request", request)
+
+    assert (await client.put(path, json=payload)).status_code == 401
+    app.dependency_overrides[get_current_principal] = lambda: Principal(
+        SimpleNamespace(id=uuid4()), "user_session"
+    )
+    session.scalar.return_value = None
+    assert (await client.put(path, json=payload)).status_code == 403
+    request.assert_not_awaited()
+
+    session.scalar.return_value = uuid4()
+    response = await client.put(path, json=payload)
+    assert response.json() == {"selectedId": "queue:label-printer"}
+    request.assert_awaited_once_with("printer.select", {"printerId": "queue:label-printer"})

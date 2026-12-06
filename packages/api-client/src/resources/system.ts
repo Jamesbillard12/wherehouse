@@ -39,6 +39,22 @@ export function getStorageStatus(token: string, baseUrl?: string) {
   return apiRequest<ApplianceStorageStatus>('/system/storage', { baseUrl, token })
 }
 
+export type PrinterOptions = {
+  selectedId: string | null
+  discoveryAvailable: boolean
+  printers: { id: string; name: string; connectionType: 'Usb' | 'Network'; configured: boolean }[]
+}
+
+export function getPrinterOptions(token: string) {
+  return apiRequest<PrinterOptions>('/system/printers/options', { token, timeoutMs: 22_000 })
+}
+
+export function selectLabelPrinter(token: string, printerId: string) {
+  return apiRequest<{ selectedId: string }>('/system/printers/selection', {
+    method: 'PUT', token, body: { printer_id: printerId }, timeoutMs: 22_000,
+  })
+}
+
 export function setupExternalStorage(
   token: string, deviceId: string, options: { confirmation: string } | { filesystem_uuid: string },
 ) {

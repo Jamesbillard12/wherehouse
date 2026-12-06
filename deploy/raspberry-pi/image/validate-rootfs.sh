@@ -39,6 +39,8 @@ require_file /opt/wherehouse/device-service/device_service/appliance.py
 require_file /opt/wherehouse/device-service/device_service/appliance_printing.py
 require_file /opt/wherehouse/device-service/device_service/label_layout.py
 require_file /opt/wherehouse/device-service/device_service/print_capabilities.py
+require_file /opt/wherehouse/device-service/device_service/printer_preferences.py
+require_file /opt/wherehouse/device-service/device_service/printer_selection.py
 require_file /opt/wherehouse/device-service/device_service/printer-ready.test
 require_executable /usr/bin/ipptool
 require_executable /usr/bin/lp

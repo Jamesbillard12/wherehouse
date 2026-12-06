@@ -34,11 +34,12 @@ function PrintFeedback({ result }: { result: LabelPrintResult }) {
       const message = {
         unavailable: 'The Pi print service is unavailable.',
         offline: 'The configured label printer is offline or unavailable.',
-        not_configured: 'Check the media settings for the wherehouse-labels CUPS queue on the Pi.',
+        not_configured: 'Choose a label printer and check its configured media.',
       }[result.status]
       return (
         <StatusMessage tone="warning">
           <p>{message}</p>
+          <p><a className="underline" href="/settings/printers">Open printer settings</a></p>
           {result.devices.length > 0 ? <p>Seen on the network: {result.devices.join(', ')}.</p> : (
             result.discovery_available
               ? <p>The Pi found no network printers. Check the printer’s power and network connection.</p>

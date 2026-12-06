@@ -1243,6 +1243,26 @@ def watch_backup_schedule(root: Path) -> None:
         time.sleep(30)
 
 
+def printer_selection(action: str, printer_id: str | None = None) -> dict:
+    directory = INSTALL_DIR / "device-service"
+    if not (directory / "device_service" / "printer_selection.py").is_file():
+        raise RuntimeError("Update the appliance print service to choose a printer")
+    arguments = [sys.executable, "-B", "-m", "device_service.printer_selection", action]
+    if printer_id is not None:
+        if not re.fullmatch(r"queue:[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}|ipp:[0-9a-f]{64}", printer_id):
+            raise RuntimeError("Select a printer from the available list")
+        arguments.extend(("--", printer_id))
+    try:
+        result = subprocess.run(arguments, cwd=directory, capture_output=True, text=True,
+                                timeout=18, check=True)
+        response = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise RuntimeError("The printer service could not complete the request") from exc
+    if not response["ok"]:
+        raise RuntimeError(response["error"])
+    return response["status"]
+
+
 def serve(root: Path, socket_path: Path, public_key: Path) -> None:
     recover_interrupted_update(root)
     storage = read_storage_state(root)
@@ -1315,6 +1335,11 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                         root, True, payload.get("publicKey"))}
                 elif command == "remote_admin.disable":
                     response = {"ok": True, "status": configure_remote_admin(root, False)}
+                elif command == "printer.options":
+                    response = {"ok": True, "status": printer_selection("list")}
+                elif command == "printer.select":
+                    with LifecycleLock(root):
+                        response = {"ok": True, "status": printer_selection("select", payload.get("printerId", ""))}
                 elif command == "backup.schedule":
                     response = {"ok": True, "status": backup_schedule_status(root)}
                 elif command == "backup.schedule.set":
