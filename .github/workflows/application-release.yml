@@ -6,25 +6,85 @@ on:
       - "v*.*.*"
   workflow_dispatch:
     inputs:
+      bump:
+        description: Version bump to use when tag is blank
+        type: choice
+        options: [patch, minor, major]
+        default: patch
       tag:
-        description: Existing v-prefixed semantic-version tag to publish
-        required: true
+        description: Existing v-prefixed tag to rebuild instead of selecting a new version
+        type: string
+      include_images:
+        description: Include Raspberry Pi 4 and Pi 5 images
+        type: boolean
+        default: false
+      publish:
+        description: Publish to the stable OTA feed after verification
+        type: boolean
+        default: true
+
+concurrency:
+  group: appliance-release
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-test-publish:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      source: ${{ steps.release.outputs.source }}
+      publish: ${{ steps.release.outputs.publish }}
+      include_images: ${{ steps.release.outputs.include_images }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve version and source commit
+        id: release
+        env:
+          REQUESTED_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          BUMP: ${{ inputs.bump || 'patch' }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+          INCLUDE_IMAGES: ${{ inputs.include_images || false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--bump "$BUMP")
+          if [[ -n "$REQUESTED_TAG" ]]; then
+            args+=(--tag "$REQUESTED_TAG")
+          fi
+          if [[ "$PUBLISH" == true ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "Stable publication must be dispatched from main" >&2
+              exit 1
+            fi
+            args+=(--require-main)
+          fi
+          python3 deploy/raspberry-pi/release/prepare_release.py "${args[@]}" | tee -a "$GITHUB_OUTPUT"
+          printf 'publish=%s\ninclude_images=%s\n' "$PUBLISH" "$INCLUDE_IMAGES" >> "$GITHUB_OUTPUT"
+
+  device-smoke:
+    needs: prepare
+    uses: ./.github/workflows/device-service.yml
+    with:
+      source: ${{ needs.prepare.outputs.source }}
+
+  ota:
+    needs: prepare
     runs-on: ubuntu-24.04-arm
     environment: appliance-release
     env:
-      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
-      WHEREHOUSE_RELEASE_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.event_name == 'push' && github.ref_name || inputs.tag }}/
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      WHEREHOUSE_RELEASE_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ needs.prepare.outputs.tag }}/
       CI: "true"
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.source }}
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -50,12 +110,6 @@ jobs:
           command -v gh
           uv run --project backend python -c 'import platform; assert platform.machine() == "aarch64"'
           docker info >/dev/null
-      - name: Validate immutable tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          test "$(git tag --points-at HEAD | grep -Fx "$RELEASE_TAG")" = "$RELEASE_TAG"
       - name: Run release tests
         run: |
           python3 -m unittest discover -s deploy/raspberry-pi/tests -p 'test_*.py'
@@ -63,6 +117,7 @@ jobs:
           corepack enable && pnpm install --frozen-lockfile
           pnpm --filter @wherehouse/web test && pnpm -r typecheck
       - name: Materialize and verify release keys
+        if: needs.prepare.outputs.publish == 'true'
         env:
           RELEASE_SIGNING_KEY_PEM: ${{ secrets.WHEREHOUSE_RELEASE_SIGNING_KEY_PEM }}
           RELEASE_PUBLIC_KEY_PEM: ${{ secrets.WHEREHOUSE_RELEASE_PUBLIC_KEY_PEM }}
@@ -83,22 +138,132 @@ jobs:
           echo "Verified release key pair: $private_fingerprint"
           echo "WHEREHOUSE_RELEASE_SIGNING_KEY=$signing_key" >> "$GITHUB_ENV"
           echo "WHEREHOUSE_RELEASE_PUBLIC_KEY=$public_key" >> "$GITHUB_ENV"
-      - name: Build and self-verify signed ARM64 release
-        run: ./build-release.sh "${RELEASE_TAG#v}"
-      - name: Remove materialized release keys
-        if: ${{ always() }}
-        shell: bash
-        run: rm -f -- "$WHEREHOUSE_RELEASE_SIGNING_KEY" "$WHEREHOUSE_RELEASE_PUBLIC_KEY"
-      - name: Verify assets and publish the GitHub draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PUBLIC_KEY_PEM: ${{ secrets.WHEREHOUSE_RELEASE_PUBLIC_KEY_PEM }}
+      - name: Generate key pair for unpublished verification
+        if: needs.prepare.outputs.publish == 'false'
         shell: bash
         run: |
           set -euo pipefail
-          key=$(mktemp)
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$PUBLIC_KEY_PEM" > "$key"
+          umask 077
+          signing_key="$RUNNER_TEMP/wherehouse-release-private.pem"
+          public_key="$RUNNER_TEMP/wherehouse-release-public.pem"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$signing_key"
+          openssl pkey -in "$signing_key" -pubout -out "$public_key"
+          printf 'WHEREHOUSE_RELEASE_SIGNING_KEY=%s\nWHEREHOUSE_RELEASE_PUBLIC_KEY=%s\n' \
+            "$signing_key" "$public_key" >> "$GITHUB_ENV"
+      - name: Build and self-verify signed ARM64 release
+        run: ./build-release.sh "${RELEASE_TAG#v}"
+      - name: Stage the preview verification key
+        if: needs.prepare.outputs.publish == 'false'
+        run: cp "$WHEREHOUSE_RELEASE_PUBLIC_KEY" "dist/releases/${RELEASE_TAG#v}/preview-public-key.pem"
+      - name: Remove materialized release keys
+        if: ${{ always() }}
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/wherehouse-release-private.pem" "$RUNNER_TEMP/wherehouse-release-public.pem"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ota-${{ needs.prepare.outputs.version }}
+          path: dist/releases/${{ needs.prepare.outputs.version }}/
+          if-no-files-found: error
+
+  pi-images:
+    needs: prepare
+    if: needs.prepare.outputs.include_images == 'true'
+    uses: ./.github/workflows/pi-image-build.yml
+    with:
+      source: ${{ needs.prepare.outputs.source }}
+      version: ${{ needs.prepare.outputs.version }}
+
+  finalize:
+    needs: [prepare, device-smoke, ota, pi-images]
+    if: >-
+      ${{ !cancelled() && needs.ota.result == 'success' && needs.device-smoke.result == 'success'
+          && (needs.prepare.outputs.include_images == 'false' || needs.pi-images.result == 'success') }}
+    runs-on: ubuntu-24.04
+    environment: appliance-release
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_SOURCE: ${{ needs.prepare.outputs.source }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ota-${{ needs.prepare.outputs.version }}
+          path: artifacts/ota
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.include_images == 'true'
+        with:
+          pattern: wherehouse-pi*-${{ needs.prepare.outputs.version }}
+          path: artifacts/pi
+      - name: Verify all selected release assets
+        env:
+          PUBLIC_KEY_PEM: ${{ secrets.WHEREHOUSE_RELEASE_PUBLIC_KEY_PEM }}
+          PUBLISH: ${{ needs.prepare.outputs.publish }}
+          INCLUDE_IMAGES: ${{ needs.prepare.outputs.include_images }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$PUBLISH" == true ]]; then
+            test -n "$PUBLIC_KEY_PEM"
+            umask 077
+            printf '%s\n' "$PUBLIC_KEY_PEM" > "$RUNNER_TEMP/release-public-key.pem"
+          else
+            cp artifacts/ota/preview-public-key.pem "$RUNNER_TEMP/release-public-key.pem"
+          fi
+          args=()
+          if [[ "$INCLUDE_IMAGES" == true ]]; then
+            args+=(--images artifacts/pi)
+          fi
           python3 deploy/raspberry-pi/release/publish_release.py \
-            "$RELEASE_TAG" "$GH_REPO" "dist/releases/${RELEASE_TAG#v}" "$key"
+            "$RELEASE_TAG" "$GH_REPO" artifacts/ota "$RUNNER_TEMP/release-public-key.pem" \
+            --verify-only "${args[@]}"
+      - name: Create or verify the release tag
+        if: needs.prepare.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git show-ref --quiet --verify "refs/tags/$RELEASE_TAG"; then
+            test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RELEASE_SOURCE"
+          else
+            git tag "$RELEASE_TAG" "$RELEASE_SOURCE"
+            git push origin "refs/tags/$RELEASE_TAG"
+          fi
+      - name: Publish verified GitHub draft
+        if: needs.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INCLUDE_IMAGES: ${{ needs.prepare.outputs.include_images }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$INCLUDE_IMAGES" == true ]]; then
+            args+=(--images artifacts/pi)
+          fi
+          python3 deploy/raspberry-pi/release/publish_release.py \
+            "$RELEASE_TAG" "$GH_REPO" artifacts/ota "$RUNNER_TEMP/release-public-key.pem" "${args[@]}"
+      - name: Verify the stable OTA feed
+        if: needs.prepare.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://github.com/$GH_REPO/releases/latest/download"
+          for attempt in {1..6}; do
+            if curl --fail --silent --show-error --location --max-time 20 "$base/release.json" \
+              --output "$RUNNER_TEMP/stable-release.json" \
+              && curl --fail --silent --show-error --location --max-time 20 "$base/release.json.sig" \
+              --output "$RUNNER_TEMP/stable-release.json.sig" \
+              && cmp -s artifacts/ota/release.json "$RUNNER_TEMP/stable-release.json" \
+              && cmp -s artifacts/ota/release.json.sig "$RUNNER_TEMP/stable-release.json.sig"; then
+              echo "The stable OTA feed serves the verified $RELEASE_VERSION manifest and signature"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "The stable OTA feed did not return the published manifest and signature" >&2
+          exit 1

@@ -6,6 +6,12 @@ on:
       - 'device-service/**'
       - '.github/workflows/device-service.yml'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      source:
+        description: Exact commit to test
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -18,6 +24,8 @@ jobs:
         working-directory: device-service
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source }}
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --python 3.13
       - run: uv run --locked ruff check && uv run --locked pytest

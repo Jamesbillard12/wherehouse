@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,12 @@ SPEC = importlib.util.spec_from_file_location("build_release", MODULE)
 assert SPEC and SPEC.loader
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
+
+sys.path.insert(0, str(MODULE.parent))
+try:
+    from prepare_release import bumped_version
+finally:
+    sys.path.remove(str(MODULE.parent))
 
 
 class ApplicationReleaseTests(unittest.TestCase):
@@ -28,8 +35,8 @@ class ApplicationReleaseTests(unittest.TestCase):
         self.assertIn("environment: appliance-release", workflow)
         self.assertIn("secrets.WHEREHOUSE_RELEASE_SIGNING_KEY_PEM", workflow)
         self.assertIn("secrets.WHEREHOUSE_RELEASE_PUBLIC_KEY_PEM", workflow)
-        self.assertIn("Validate immutable tag", workflow)
-        self.assertIn("git tag --points-at HEAD", workflow)
+        self.assertIn("Create or verify the release tag", workflow)
+        self.assertIn('test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RELEASE_SOURCE"', workflow)
         self.assertIn("Materialize and verify release keys", workflow)
         self.assertIn("Remove materialized release keys", workflow)
         self.assertIn("publish_release.py", workflow)
@@ -40,6 +47,22 @@ class ApplicationReleaseTests(unittest.TestCase):
             (output / "0.1.9").mkdir()
             (output / "0.1.10").mkdir()
             self.assertEqual("0.1.11", release.next_version(output))
+
+    def test_release_version_bump_uses_only_semantic_tags(self):
+        tags = ["v0.1.9", "v0.1.10", "v2.0.0-rc1", "v4.01.0"]
+        self.assertEqual("0.1.11", bumped_version(tags, "patch"))
+        self.assertEqual("0.2.0", bumped_version(tags, "minor"))
+        self.assertEqual("1.0.0", bumped_version(tags, "major"))
+        self.assertEqual("0.1.0", bumped_version([], "patch"))
+
+    def test_release_jobs_use_the_selected_source(self):
+        workflow = (ROOT / ".github/workflows/application-release.yml").read_text()
+        images = (ROOT / ".github/workflows/pi-image-build.yml").read_text()
+        self.assertEqual(2, workflow.count("source: ${{ needs.prepare.outputs.source }}"))
+        self.assertIn("ref: ${{ needs.prepare.outputs.source }}", workflow)
+        self.assertIn("ref: ${{ inputs.source }}", images)
+        self.assertIn("needs.pi-images.result == 'success'", workflow)
+        self.assertIn("cmp -s artifacts/ota/release.json", workflow)
 
     def test_invalid_versions_are_rejected(self):
         for value in ("1.2", "1.2.3.4", "v1.2.3", "1.02.3", "../1.2.3"):

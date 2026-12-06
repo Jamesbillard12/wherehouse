@@ -17,9 +17,10 @@ GitHub Release without overwriting an existing asset:
 pnpm pi:build:remote:watch 0.1.7
 ```
 
-For a new version, publish and verify the signed application release first with the documented tag-driven
-release process. A direct manual workflow dispatch may set `publish` to false for diagnostic artifact-only
-builds.
+For a new version, use [the combined release workflow](../../docs/development/release-process.md)
+to build and publish OTA and both Pi images from the same commit. The standalone image workflow
+can still attach images to an existing signed release. A direct image workflow dispatch with
+`publish=false` leaves the images as diagnostic Actions artifacts.
 
 Apple Silicon macOS with Docker Desktop installed and running is a supported image build host. The
 script starts a privileged `linux/arm64` Debian Bookworm container, fetches pinned `rpi-image-gen`
