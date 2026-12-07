@@ -49,7 +49,7 @@ jobs:
           command -v docker
           command -v openssl
           command -v gh
-          uv run --project backend python -c 'import platform; assert platform.machine() == "aarch64"'
+          uv run --python 3.13 --project backend python -c 'import platform; assert platform.machine() == "aarch64"'
           docker info >/dev/null
       - name: Validate immutable tag
         shell: bash
@@ -60,7 +60,7 @@ jobs:
       - name: Run release tests
         run: |
           python3 -m unittest discover -s deploy/raspberry-pi/tests -p 'test_*.py'
-          cd backend && uv run python -m pytest && uv run ruff check app tests
+          (cd backend && uv run --python 3.13 python -m pytest && uv run --python 3.13 ruff check app tests)
           corepack enable && pnpm install --frozen-lockfile
           pnpm --filter @wherehouse/web test && pnpm -r typecheck
       - name: Materialize and verify release keys

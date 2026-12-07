@@ -72,6 +72,11 @@ def main() -> None:
     run(["docker", "build", "--platform", "linux/arm64", "--build-arg", f"WHEREHOUSE_VERSION={version}",
          "--build-arg", f"WHEREHOUSE_DROPBOX_APP_KEY={os.environ.get('WHEREHOUSE_DROPBOX_APP_KEY', '')}",
          "-t", api_image, "-f", "backend/Dockerfile", "backend"], repository)
+    run([
+        "docker", "run", "--rm", "--network", "none", "--entrypoint", "/app/.venv/bin/python",
+        api_image, "-c",
+        "from app.main import app; assert any(route.path == '/api/v1/health' for route in app.routes if hasattr(route, 'path'))",
+    ], repository)
     run(["docker", "build", "--platform", "linux/arm64", "--build-arg", f"WHEREHOUSE_VERSION={version}", "-t", web_image,
          "-f", "deploy/docker/Dockerfile.web", "."], repository)
     runtime = release_dir / f"wherehouse-runtime-{version}.tar"

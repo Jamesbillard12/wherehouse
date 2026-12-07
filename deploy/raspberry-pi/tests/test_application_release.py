@@ -20,6 +20,7 @@ class ApplicationReleaseTests(unittest.TestCase):
         self.assertIn("uses: actions/setup-node@v4", workflow)
         self.assertIn("uses: astral-sh/setup-uv@v6", workflow)
         self.assertIn("uv python install 3.13", workflow)
+        self.assertIn("uv run --python 3.13 python -m pytest", workflow)
         self.assertIn("docker info >/dev/null", workflow)
 
     def test_release_workflow_preserves_signing_and_immutable_publication(self):
