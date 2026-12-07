@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { listItems, searchContainers } from '@wherehouse/api-client'
@@ -22,6 +22,21 @@ const user = { user: { id: 'user', display_name: 'Alex Owner', email: 'alex@exam
 
 describe('Dashboard settings navigation', () => {
   beforeEach(() => history.replaceState({}, '', '/overview'))
+
+  it.each([
+    ['Browse items', '/items'],
+    ['Browse locations', '/locations'],
+  ])('shows printing as available and uses %s to reach the existing workflow', async (label, path) => {
+    render(<Dashboard workspace={workspace} workspaces={[workspace]} isOwner onCreateWorkspace={vi.fn()} onSelect={vi.fn()} onSignOut={vi.fn()} token="token" user={user} />)
+
+    const printCard = within(screen.getByText('Print labels').closest('article')!)
+    expect(printCard.queryByText('Coming next')).not.toBeInTheDocument()
+    expect(printCard.getByText(/choose Print QR/)).toBeInTheDocument()
+    const link = printCard.getByRole('link', { name: label })
+    expect(link).toHaveAttribute('href', path)
+    await userEvent.click(link)
+    expect(location.pathname).toBe(path)
+  })
 
   it('switches workspaces from the header shadcn select', async () => {
     const onSelect = vi.fn()

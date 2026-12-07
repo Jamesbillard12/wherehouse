@@ -395,7 +395,23 @@ function DashboardContent({
         <section className="quick-grid">
           <article><div className="quick-icon"><ArrowRightLeft aria-hidden="true" /></div><div><strong>Transfer items</strong><span>Move inventory between locations.</span></div><small>Coming next</small></article>
           <article><div className="quick-icon"><Camera aria-hidden="true" /></div><div><strong>AI item capture</strong><span>Photograph an item and review suggestions.</span></div><small>Coming next</small></article>
-          <article><div className="quick-icon"><Printer aria-hidden="true" /></div><div><strong>Print labels</strong><span>Create QR labels for items and containers.</span></div><small>Coming next</small></article>
+          <article>
+            <div className="quick-icon"><Printer aria-hidden="true" /></div>
+            <div>
+              <strong>Print labels</strong>
+              <span>Open an item or edit a container, then choose Print QR.</span>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
+                <a className="inline-link" href="/items" onClick={(event) => {
+                  event.preventDefault()
+                  navigate('items')
+                }}>Browse items</a>
+                <a className="inline-link" href="/locations" onClick={(event) => {
+                  event.preventDefault()
+                  navigate('locations')
+                }}>Browse locations</a>
+              </div>
+            </div>
+          </article>
         </section>
 
         </>
