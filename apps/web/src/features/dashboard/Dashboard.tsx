@@ -1,4 +1,4 @@
-import { listCheckouts, searchContainers, searchItems, type ContainerSearchResult, type Workspace, type Item, type ItemSearchResult, type MeResponse, subscribeToWorkspace, type RealtimeStatus } from '@wherehouse/api-client'
+import { listCheckouts, searchContainers, searchItems, type ContainerSearchResult, type Workspace, type Item, type ItemSearchResult, type MeResponse, subscribeToWorkspace, type RealtimeStatus, type TransferEntry, type TransferLocation } from '@wherehouse/api-client'
 import {
   Activity,
   ArrowRightLeft,
@@ -40,6 +40,9 @@ import { FeatureActionsProvider, useFeatureActions } from '../app/FeatureActions
 import { GlobalFeatureHost } from '../app/GlobalFeatureHost'
 import { settingsSectionFromLocation, type SettingsSection } from '../../shared/utils/navigation'
 import { LocationPath, locationPathSegments } from '../../components/wherehouse/LocationPath'
+import { ErrorState } from '@/components/wherehouse/StateDisplay'
+import { TransfersView } from '../transfers/TransfersView'
+import type { TransferSeed } from '../transfers/TransferEditor'
 import { CheckoutsView } from '../checkouts/CheckoutsView'
 
 const sectionsForMenu: { id: SettingsSection; label: string }[] = [
@@ -111,6 +114,7 @@ function DashboardContent({
   const [quickCreateOpen, setQuickCreateOpen] = useState(false)
   const [workspaceSelectOpen, setWorkspaceSelectOpen] = useState(false)
   const [selectedOverviewItem, setSelectedOverviewItem] = useState<Item | null>(null)
+  const [transferSeed, setTransferSeed] = useState<TransferSeed>()
   const [activeCheckoutCount, setActiveCheckoutCount] = useState(0)
   const overview = useOverviewInventory(workspace.id, token, realtimeRevision)
   const { actions: featureActions } = useFeatureActions()
@@ -122,6 +126,7 @@ function DashboardContent({
     setSearchResults([])
     setSearchError(false)
     setSelectedOverviewItem(null)
+    setTransferSeed(undefined)
   }, [workspace.id])
 
   useEffect(() => {
@@ -227,6 +232,12 @@ function DashboardContent({
     }
     setActiveView(view)
     if (hash) requestAnimationFrame(() => document.querySelector(hash)?.scrollIntoView())
+  }
+
+  function startTransfer(source: TransferLocation, entry?: TransferEntry) {
+    setSelectedOverviewItem(null)
+    setTransferSeed({ source, entry })
+    navigate('transfers')
   }
 
   function navigateSettings(section: SettingsSection) {
@@ -335,7 +346,11 @@ function DashboardContent({
           <a aria-label="Locations" className={`nav-item ${activeView === 'locations' ? 'active' : ''}`} href="/locations" onClick={(event) => { event.preventDefault(); navigate('locations') }} title="Locations"><MapPin aria-hidden="true" /><span>Locations</span></a>
           <a aria-label="Items" className={`nav-item ${activeView === 'items' ? 'active' : ''}`} href="/items" onClick={(event) => { event.preventDefault(); navigate('items') }} title="Items"><Box aria-hidden="true" /><span>Items</span></a>
           <a aria-label="Checkouts" className={`nav-item ${activeView === 'checkouts' ? 'active' : ''}`} href="/checkouts" onClick={(event) => { event.preventDefault(); navigate('checkouts') }} title="Checkouts"><Clock3 aria-hidden="true" /><span>Checkouts</span></a>
-          <span aria-disabled="true" className="nav-item disabled" title="Transfers"><ArrowRightLeft aria-hidden="true" /><span>Transfers</span></span>
+          {isOwner && <a aria-label="Transfers" className={`nav-item ${activeView === 'transfers' ? 'active' : ''}`} href="/transfers" onClick={event => {
+            event.preventDefault()
+            setTransferSeed(undefined)
+            navigate('transfers')
+          }} title="Transfers"><ArrowRightLeft aria-hidden="true" /><span>Transfers</span></a>}
           <span aria-disabled="true" className="nav-item disabled" title="Activity"><Activity aria-hidden="true" /><span>Activity</span></span>
           <a aria-label="Settings" className={`nav-item ${activeView === 'settings' ? 'active' : ''}`} href="/settings/account" onClick={(event) => { event.preventDefault(); navigateSettings('account') }} title="Settings"><Settings aria-hidden="true" /><span>Settings</span></a>
         </nav>
@@ -346,11 +361,15 @@ function DashboardContent({
 
       <section className={`dashboard-content ${activeView === 'overview' ? 'overview-content' : ''}`}>
         {activeView === 'items' ? (
-          <ItemsView workspace={workspace} onOpenLocation={(target) => { setLocationTarget(target); navigate('locations') }} onRevealConsumed={() => setResolvedTarget(null)} refreshKey={realtimeRevision} revealItem={resolvedTarget?.type === 'item' ? resolvedTarget.item : undefined} revealItemId={resolvedTarget?.type === 'item' ? resolvedTarget.id : undefined} revealScanKey={resolvedTarget?.type === 'item' ? resolvedTarget.scanKey : undefined} token={token} />
+          <ItemsView workspace={workspace} onStartTransfer={isOwner ? startTransfer : undefined} onOpenLocation={(target) => { setLocationTarget(target); navigate('locations') }} onRevealConsumed={() => setResolvedTarget(null)} refreshKey={realtimeRevision} revealItem={resolvedTarget?.type === 'item' ? resolvedTarget.item : undefined} revealItemId={resolvedTarget?.type === 'item' ? resolvedTarget.id : undefined} revealScanKey={resolvedTarget?.type === 'item' ? resolvedTarget.scanKey : undefined} token={token} />
         ) : activeView === 'locations' ? (
-          <LocationsView workspace={workspace} onRevealConsumed={() => { setResolvedTarget(null); setLocationTarget(null) }} refreshKey={realtimeRevision} revealAreaId={locationTarget?.areaId ?? resolvedTarget?.areaId} revealContainerId={locationTarget?.containerId ?? (resolvedTarget?.type === 'container' ? resolvedTarget.id : resolvedTarget?.containerId)} revealItem={resolvedTarget?.type === 'item' ? resolvedTarget.item : undefined} revealItemId={resolvedTarget?.type === 'item' ? resolvedTarget.id : undefined} revealScanKey={resolvedTarget?.scanKey} revealZoneId={locationTarget?.zoneId ?? resolvedTarget?.zoneId} token={token} />
+          <LocationsView workspace={workspace} onStartTransfer={isOwner ? startTransfer : undefined} onRevealConsumed={() => { setResolvedTarget(null); setLocationTarget(null) }} refreshKey={realtimeRevision} revealAreaId={locationTarget?.areaId ?? resolvedTarget?.areaId} revealContainerId={locationTarget?.containerId ?? (resolvedTarget?.type === 'container' ? resolvedTarget.id : resolvedTarget?.containerId)} revealItem={resolvedTarget?.type === 'item' ? resolvedTarget.item : undefined} revealItemId={resolvedTarget?.type === 'item' ? resolvedTarget.id : undefined} revealScanKey={resolvedTarget?.scanKey} revealZoneId={locationTarget?.zoneId ?? resolvedTarget?.zoneId} token={token} />
         ) : activeView === 'checkouts' ? (
           <CheckoutsView isOwner={isOwner} token={token} workspace={workspace} />
+        ) : activeView === 'transfers' ? (
+          isOwner ? <TransfersView key={workspace.id} inventory={overview} onChanged={() => setRealtimeRevision(current => current + 1)}
+            onSeedConsumed={() => setTransferSeed(undefined)} refreshKey={realtimeRevision} seed={transferSeed} token={token} workspaceId={workspace.id} />
+            : <ErrorState title="Transfers require workspace owner access" />
         ) : activeView === 'settings' ? (
           <SettingsView workspace={workspace} workspaces={workspaces} isOwner={isOwner} onCreateWorkspace={onCreateWorkspace} onNavigate={navigateSettings} onSelect={onSelect} section={settingsSection} token={token} user={user} />
         ) : (
@@ -390,10 +409,20 @@ function DashboardContent({
             <Button className="inline-link" disabled>View all activity →</Button>
           </article>
         </section>
-        {selectedOverviewItem ? <ItemDetailsModal areas={overview.areas} containerPlacements={overview.containerPlacements} containers={overview.containers} imageRevision={realtimeRevision} item={selectedOverviewItem} locationLabel={itemLocation(overview.itemPlacements.find((entry) => entry.item_id === selectedOverviewItem.id), overview.areas, overview.zones, overview.containers, overview.containerPlacements)} onClose={() => setSelectedOverviewItem(null)} onDeleted={() => { setSelectedOverviewItem(null); setRealtimeRevision((current) => current + 1) }} onPlacementUpdated={() => setRealtimeRevision((current) => current + 1)} onUpdated={(item) => { setSelectedOverviewItem(item); setRealtimeRevision((current) => current + 1) }} placement={overview.itemPlacements.find((entry) => entry.item_id === selectedOverviewItem.id)} token={token} zones={overview.zones} /> : null}
+        {selectedOverviewItem ? <ItemDetailsModal areas={overview.areas} onStartTransfer={isOwner ? startTransfer : undefined} containerPlacements={overview.containerPlacements} containers={overview.containers} imageRevision={realtimeRevision} item={selectedOverviewItem} locationLabel={itemLocation(overview.itemPlacements.find((entry) => entry.item_id === selectedOverviewItem.id), overview.areas, overview.zones, overview.containers, overview.containerPlacements)} onClose={() => setSelectedOverviewItem(null)} onDeleted={() => { setSelectedOverviewItem(null); setRealtimeRevision((current) => current + 1) }} onPlacementUpdated={() => setRealtimeRevision((current) => current + 1)} onUpdated={(item) => { setSelectedOverviewItem(item); setRealtimeRevision((current) => current + 1) }} placement={overview.itemPlacements.find((entry) => entry.item_id === selectedOverviewItem.id)} token={token} zones={overview.zones} /> : null}
 
         <section className="quick-grid">
-          <article><div className="quick-icon"><ArrowRightLeft aria-hidden="true" /></div><div><strong>Transfer items</strong><span>Move inventory between locations.</span></div><small>Coming next</small></article>
+          {isOwner && <article>
+            <div className="quick-icon"><ArrowRightLeft aria-hidden="true" /></div>
+            <div>
+              <strong>Transfer items</strong>
+              <span>Move items and containers together.</span>
+              <a className="inline-link" href="/transfers" onClick={event => {
+                event.preventDefault()
+                navigate('transfers')
+              }}>View transfers</a>
+            </div>
+          </article>}
           <article><div className="quick-icon"><Camera aria-hidden="true" /></div><div><strong>AI item capture</strong><span>Photograph an item and review suggestions.</span></div><small>Coming next</small></article>
           <article>
             <div className="quick-icon"><Printer aria-hidden="true" /></div>

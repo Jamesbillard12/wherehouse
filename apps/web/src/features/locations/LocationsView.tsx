@@ -1,3 +1,4 @@
+import type { TransferEntry, TransferLocation } from '@wherehouse/api-client'
 import {
   createArea,
   createContainer,
@@ -71,7 +72,7 @@ import { LocationPath } from '../../components/wherehouse/LocationPath'
 import { locationSegmentsForTarget } from '../../components/wherehouse/locationPaths'
 
 export { AreaIcon } from './locationOptions'
-export function LocationsView({ createRequest, workspace, onRevealConsumed, refreshKey = 0, revealAreaId, revealContainerId, revealItem, revealItemId, revealScanKey, revealZoneId, token }: { createRequest?: { key: number; type: 'area' | 'zone' | 'container' }; workspace: Workspace; onRevealConsumed?: () => void; refreshKey?: number; revealAreaId?: string; revealContainerId?: string; revealItem?: Item; revealItemId?: string; revealScanKey?: string; revealZoneId?: string; token: string }) {
+export function LocationsView({ createRequest, workspace, onRevealConsumed, onStartTransfer, refreshKey = 0, revealAreaId, revealContainerId, revealItem, revealItemId, revealScanKey, revealZoneId, token }: { createRequest?: { key: number; type: 'area' | 'zone' | 'container' }; workspace: Workspace; onRevealConsumed?: () => void; onStartTransfer?: (source: TransferLocation, entry?: TransferEntry) => void; refreshKey?: number; revealAreaId?: string; revealContainerId?: string; revealItem?: Item; revealItemId?: string; revealScanKey?: string; revealZoneId?: string; token: string }) {
   const [areas, setAreas] = useState<Area[]>([])
   const [zones, setZones] = useState<Zone[]>([])
   const [containers, setContainers] = useState<StorageContainer[]>([])
@@ -587,6 +588,14 @@ export function LocationsView({ createRequest, workspace, onRevealConsumed, refr
 
             {openContainer ? <div className="container-breadcrumb"><Button className="back-button" onClick={() => setOpenContainerId(placementByContainer.get(openContainer.id)?.parent_container_id ?? null)}>← Back</Button><LocationPath label="Container location" onNavigate={(segment) => setOpenContainerId(segment.id ?? null)} segments={openContainerTrail} variant="breadcrumb" /><small>{openContainer.code}</small><div className="nested-actions"><Button className="add-nested-button" onClick={() => setFormMode('container')}><Plus aria-hidden="true" /> Add container</Button><Button className="add-nested-button" onClick={() => setShowNestedItemForm(true)}><Plus aria-hidden="true" /> Add item</Button></div></div> : null}
 
+            {onStartTransfer && selectedArea && (visibleContainers.length > 0 || visibleItems.length > 0) && (
+              <div className="flex justify-end px-4 pt-3">
+                <Button variant="outline" onClick={() => onStartTransfer(openContainer
+                  ? { kind: 'container', id: openContainer.id }
+                  : selectedZoneFilter ? { kind: 'zone', id: selectedZoneFilter }
+                  : { kind: 'area', id: selectedArea.id })}>Start transfer from here</Button>
+              </div>
+            )}
             {visibleContainers.length || visibleItems.length ? (
               <LocationContentsList
                 containers={visibleContainers.map((container) => {
@@ -614,7 +623,7 @@ export function LocationsView({ createRequest, workspace, onRevealConsumed, refr
         <EmptyState action={<Button className="primary-button compact" onClick={() => setFormMode('area')}><Plus aria-hidden="true" /> Add area</Button>} className="first-area" description="Start with a major physical location such as a garage, attic, shed, trailer, or workshop." icon={Warehouse} title="Create your first area" />
       )}
 
-      {selectedDetailItem ? <ItemDetailsModal areas={areas} containerPlacements={placements} containers={containers} imageRevision={refreshKey} initialMode={selectedItemMode} item={selectedDetailItem} locationLabel={itemLocation(itemPlacements.find((entry) => entry.item_id === selectedDetailItem.id), areas, zones, containers, placements)} onClose={() => setSelectedDetailItem(null)} onDeleted={(itemId) => { setSelectedDetailItem(null); setItems((current) => current.filter((item) => item.id !== itemId)); setItemPlacements((current) => current.filter((entry) => entry.item_id !== itemId)) }} onPlacementUpdated={(updated) => setItemPlacements((current) => [...current.filter((entry) => entry.item_id !== updated.item_id), updated])} onUpdated={(updated) => { setSelectedDetailItem(updated); setItems((current) => current.map((item) => item.id === updated.id ? updated : item)) }} placement={itemPlacements.find((entry) => entry.item_id === selectedDetailItem.id)} token={token} zones={zones} /> : null}
+      {selectedDetailItem ? <ItemDetailsModal areas={areas} onStartTransfer={onStartTransfer} containerPlacements={placements} containers={containers} imageRevision={refreshKey} initialMode={selectedItemMode} item={selectedDetailItem} locationLabel={itemLocation(itemPlacements.find((entry) => entry.item_id === selectedDetailItem.id), areas, zones, containers, placements)} onClose={() => setSelectedDetailItem(null)} onDeleted={(itemId) => { setSelectedDetailItem(null); setItems((current) => current.filter((item) => item.id !== itemId)); setItemPlacements((current) => current.filter((entry) => entry.item_id !== itemId)) }} onPlacementUpdated={(updated) => setItemPlacements((current) => [...current.filter((entry) => entry.item_id !== updated.item_id), updated])} onUpdated={(updated) => { setSelectedDetailItem(updated); setItems((current) => current.map((item) => item.id === updated.id ? updated : item)) }} placement={itemPlacements.find((entry) => entry.item_id === selectedDetailItem.id)} token={token} zones={zones} /> : null}
 
       {formMode ? (
         <Dialog open onOpenChange={(open) => { if (!open && !saving) { setNewContainerImage(null); setFormMode(null); setSelectedZone(null); setSelectedContainer(null) } }}>

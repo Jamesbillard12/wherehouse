@@ -1,11 +1,11 @@
 import { API_VERSION } from './types'
 
 export type RealtimeEvent = {
-  type: 'inventory.changed' | 'identifier.resolved' | `checkout_session.${string}`
+  type: 'inventory.changed' | 'identifier.resolved' | `checkout_session.${string}` | `transfer.${"created" | "updated" | "completed" | "cancelled"}`
   workspace_id: string
   /** @deprecated Use workspace_id. */
   household_id?: string
-  entity: 'area' | 'zone' | 'container' | 'container-placement' | 'item' | 'item-placement' | 'checkout-session'
+  entity: 'area' | 'zone' | 'container' | 'container-placement' | 'item' | 'item-placement' | 'checkout-session' | 'transfer'
   action: string
   entity_id: string
   source: 'device' | 'user_session' | 'server'
@@ -61,7 +61,7 @@ export function subscribeToWorkspace(options: {
         active = false
         options.onDeviceRevoked?.(message)
         socket?.close()
-      } else if (message.type === 'inventory.changed' || message.type === 'identifier.resolved' || message.type.startsWith('checkout_session.')) {
+      } else if (message.type === 'inventory.changed' || message.type === 'identifier.resolved' || message.type.startsWith('checkout_session.') || message.type.startsWith('transfer.')) {
         options.onEvent(message)
       }
     }

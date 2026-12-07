@@ -90,7 +90,7 @@ def main() -> None:
         "minimumApplianceVersion": os.environ.get("WHEREHOUSE_MINIMUM_APPLIANCE_VERSION", "0.1.0"),
         "minimumCurrentVersion": os.environ.get("WHEREHOUSE_MINIMUM_CURRENT_VERSION", "0.1.0"),
         "minimumSchemaRevision": int(os.environ.get("WHEREHOUSE_MINIMUM_SCHEMA_REVISION", "13")),
-        "maximumSchemaRevision": int(os.environ.get("WHEREHOUSE_MAXIMUM_SCHEMA_REVISION", "13")),
+        "maximumSchemaRevision": int(os.environ.get("WHEREHOUSE_MAXIMUM_SCHEMA_REVISION", "17")),
         "migrationPolicy": "expand-contract",
         "validationScenario": os.environ.get("WHEREHOUSE_RELEASE_VALIDATION_SCENARIO", "normal"),
         "runtimeUrl": urljoin(base_url.rstrip("/") + "/", runtime.name),

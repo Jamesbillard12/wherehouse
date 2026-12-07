@@ -22,7 +22,7 @@ class FakeSession:
         self.commit = AsyncMock()
         self.rollback = AsyncMock()
 
-    async def get(self, model, entity_id):
+    async def get(self, model, entity_id, **_options):
         return self.entities.get((model, entity_id))
 
     async def scalar(self, _statement):
@@ -60,7 +60,7 @@ def fixture(*, child_zone_id=None, parent_zone_id=None):
 
 async def test_places_nested_container_and_publishes_after_commit() -> None:
     _, child_id, parent_id, entities = fixture()
-    session = FakeSession(entities, [SimpleNamespace(), None, None])
+    session = FakeSession(entities, [SimpleNamespace(), uuid4(), None, None])
     events = Events()
 
     placement = await place_container(
@@ -77,7 +77,7 @@ async def test_places_nested_container_and_publishes_after_commit() -> None:
 
 async def test_rejects_descendant_as_parent_without_writing() -> None:
     _, child_id, parent_id, entities = fixture()
-    session = FakeSession(entities, [SimpleNamespace(), child_id])
+    session = FakeSession(entities, [SimpleNamespace(), uuid4(), child_id])
 
     with pytest.raises(InvalidContainerPlacement, match="cycle"):
         await place_container(
@@ -95,7 +95,7 @@ async def test_rejects_parent_from_a_different_zone_without_writing() -> None:
         child_zone_id=uuid4(),
         parent_zone_id=uuid4(),
     )
-    session = FakeSession(entities, [SimpleNamespace()])
+    session = FakeSession(entities, [SimpleNamespace(), uuid4()])
 
     with pytest.raises(InvalidContainerPlacement, match="same zone"):
         await place_container(
@@ -110,7 +110,7 @@ async def test_rejects_parent_from_a_different_zone_without_writing() -> None:
 
 async def test_rolls_back_and_does_not_publish_on_failure() -> None:
     _, child_id, parent_id, entities = fixture()
-    session = FakeSession(entities, [SimpleNamespace(), None, None])
+    session = FakeSession(entities, [SimpleNamespace(), uuid4(), None, None])
     session.commit.side_effect = RuntimeError("database unavailable")
     events = Events()
 

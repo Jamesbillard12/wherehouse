@@ -82,9 +82,8 @@ through a transport-neutral capability. See [ADR 0011](adr/0011-raspberry-pi-app
 ## API
 
 The implemented `/api/v1` REST surface covers account/session, workspaces, devices and pairing,
-areas, zones, containers and placements, items and placements/images, physical identifiers, and
-workspace realtime events. Transfers, activities, checkouts, a general sync API, and server PDF
-labels are not implemented. FastAPI exposes OpenAPI; the TypeScript client is currently handwritten,
+areas, zones, containers and placements, items and placements/images, physical identifiers, checkouts,
+inventory transfers, and workspace realtime events. FastAPI exposes OpenAPI; the TypeScript client is currently handwritten,
 so generated clients or automated parity checks remain future-readiness work.
 
 Inventory findability is exposed by transport-neutral `SearchItems` and `SearchContainers`

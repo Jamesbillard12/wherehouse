@@ -10,3 +10,5 @@ export * from './resources/identifiers'
 export * from './resources/backups'
 export * from './resources/system'
 export * from './resources/checkouts'
+
+export * from './resources/transfers'

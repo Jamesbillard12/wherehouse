@@ -233,42 +233,30 @@ no checkout is created and the session remains intact. Revisions prevent stale d
 
 ## Transfers
 
-Transfers represent actual physical movement between locations.
+A transfer is a workspace-scoped record of moving inventory from one location to another.
+Workspace owners can create, edit, complete, or cancel it. Locations can be areas, zones,
+or containers. Both locations must belong to the same workspace.
 
-### Transfer
-- id: UUID
-- workspaceId: UUID
-- createdByUserId: UUID
-- sourceAreaId?: UUID
-- destinationAreaId?: UUID
-- status: draft | in_progress | completed | cancelled
-- startedAt?
-- completedAt?
-- notes?
-- createdAt
-- updatedAt
+- **Pending.** Save the source, destination, notes, and selected item records or movable
+  containers. Only inventory directly at the source can be selected. A selected item
+  moves as a whole record, including its quantity. Canonical placement remains unchanged.
+- **Completed.** Recheck all selections, the destination, active checkouts, and the
+  container graph. Move the group in one transaction. A container keeps its nested
+  containers and items. The destination cannot be full, the same as the source, or a
+  descendant of a moved container.
+- **Cancelled.** Record who cancelled the transfer and when. Canonical placement remains
+  unchanged.
 
-### TransferItem
-- id: UUID
-- transferId: UUID
-- itemId: UUID
-- quantity
-- sourceContainerId?: UUID
-- destinationContainerId?: UUID
-- status: pending | moved | missing | skipped
-- movedAt?
+The transfer retains names, codes, and before/after location labels as snapshots. History
+stays readable after later location or item renames and deletions. Selected containers
+also record nested inventory carried to the destination. A unique workspace operation
+ID makes creation safe to retry. Revisions reject stale edits and competing terminal actions.
+Repeating the same successful terminal action returns the existing record.
 
-### TransferContainer
-- id: UUID
-- transferId: UUID
-- containerId: UUID
-- sourcePlacementId?: UUID
-- destinationContainerId?: UUID
-- destinationZoneId?: UUID
-- status: pending | moved | skipped
-- movedAt?
-
-Items may retain a normal home while temporarily being located elsewhere.
+The backend commits placement and history together, then publishes workspace
+`transfer.created`, `transfer.updated`, `transfer.completed`, and `transfer.cancelled`
+events. Transfer records are the durable history. Completion also publishes the existing
+`inventory.changed` event for older inventory clients.
 
 ## Activities and loadouts
 

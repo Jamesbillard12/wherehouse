@@ -6,7 +6,7 @@ from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.context import ActorContext
-from app.models import Area, Container, ContainerPlacement, WorkspaceMembership, Zone
+from app.models import Area, Container, ContainerPlacement, Workspace, WorkspaceMembership, Zone
 from app.models.core import ContainerRelationship
 
 
@@ -136,6 +136,10 @@ class EventPublisher(Protocol):
     async def publish(self, workspace_id: UUID, **event: object) -> None: ...
 
 
+async def lock_workspace_location_writes(session: AsyncSession, workspace_id: UUID) -> None:
+    await session.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
+
+
 @dataclass(frozen=True)
 class PlaceContainer:
     container_id: UUID
@@ -170,6 +174,11 @@ async def place_container(
     )
     if membership is None:
         raise LocationAccessDenied("Workspace access denied")
+    await lock_workspace_location_writes(session, area.workspace_id)
+    container = await session.get(Container, command.container_id, populate_existing=True)
+    parent = await session.get(Container, command.parent_container_id, populate_existing=True)
+    if container is None or container.is_archived or parent is None or parent.is_archived:
+        raise LocationNotFound("Container or parent container not found")
     if parent_area.workspace_id != area.workspace_id or parent.area_id != container.area_id:
         raise InvalidContainerPlacement("Nested containers must belong to the same workspace and area")
     if parent.zone_id != container.zone_id:

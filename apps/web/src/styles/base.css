@@ -129,8 +129,13 @@ input:not([data-slot="input"]):focus, select:focus { border-color: var(--action)
 .state-display > p { max-width: 390px; margin: 0.55rem 0 0; color: var(--muted-text); font-size: 0.8rem; line-height: 1.5; }
 .state-display-icon { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 0.8rem; border-radius: 10px; background: #eef2ff; color: var(--action); }
 .state-display-icon svg { width: 22px; height: 22px; }
-.state-display-actions { display: flex; align-items: stretch; justify-content: center; gap: 0.65rem; margin-top: 1.25rem; }
-.state-display-actions > button { min-width: 180px; }
+.state-display-actions { display: flex; flex-wrap: wrap; align-items: stretch; justify-content: center; gap: 0.65rem; max-width: 100%; margin-top: 1.25rem; }
+.state-display-actions > button, .state-display-actions > .primary-button.compact {
+  width: 12.5rem;
+  max-width: 100%;
+  margin-top: 0;
+  white-space: normal;
+}
 .loading-state { min-height: 150px; flex-direction: row; gap: 0.6rem; margin-top: 2rem; border: 1px solid var(--line); border-radius: 12px; padding: 4rem; background: #fff; color: var(--muted-text); }
 .state-display-spinner { width: 18px; height: 18px; animation: state-display-spin 0.8s linear infinite; }
 .error-state .state-display-icon { background: #fbece7; color: var(--danger); }

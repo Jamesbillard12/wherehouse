@@ -1,3 +1,4 @@
+import type { TransferEntry, TransferLocation } from '@wherehouse/api-client'
 import {
   createItem,
   addCheckoutSessionItem,
@@ -50,7 +51,7 @@ export function itemLocation(
   return itemLocationPath(placement, areas, zones, containers, containerPlacements)
 }
 
-export function ItemDetailsModal({ areas, containerPlacements, containers, imageRevision = 0, initialMode = 'details', item, locationLabel, onClose, onDeleted, onPlacementUpdated, onUpdated, placement, token, zones }: { areas: Area[]; containerPlacements: ContainerPlacement[]; containers: StorageContainer[]; imageRevision?: number; initialMode?: 'details' | 'edit' | 'delete'; item: Item; locationLabel: string; onClose: () => void; onDeleted: (itemId: string) => void; onPlacementUpdated?: (placement: ItemPlacement) => void; onUpdated: (item: Item) => void; placement?: ItemPlacement; token: string; zones: Zone[] }) {
+export function ItemDetailsModal({ areas, containerPlacements, containers, imageRevision = 0, initialMode = 'details', item, locationLabel, onClose, onDeleted, onPlacementUpdated, onStartTransfer, onUpdated, placement, token, zones }: { areas: Area[]; containerPlacements: ContainerPlacement[]; containers: StorageContainer[]; imageRevision?: number; initialMode?: 'details' | 'edit' | 'delete'; item: Item; locationLabel: string; onClose: () => void; onDeleted: (itemId: string) => void; onPlacementUpdated?: (placement: ItemPlacement) => void; onStartTransfer?: (source: TransferLocation, entry: TransferEntry) => void; onUpdated: (item: Item) => void; placement?: ItemPlacement; token: string; zones: Zone[] }) {
   const [imageUrl, setImageUrl] = useState('')
   const [imageBusy, setImageBusy] = useState(false)
   const [imageError, setImageError] = useState<string | null>(null)
@@ -193,7 +194,16 @@ export function ItemDetailsModal({ areas, containerPlacements, containers, image
           <label>Notes <span className="optional">Optional</span><Textarea defaultValue={item.notes ?? ''} name="notes" rows={3} /></label>
           <div className="dialog-actions"><Button className="secondary-action" onClick={() => setEditing(false)} type="button">Cancel</Button><Button className="primary-button" pending={saving} type="submit">{saving ? 'Saving…' : 'Save changes'}</Button></div>
         </form> : <>
-        <div className="item-detail-location"><MapPin aria-hidden="true" /><span><small>Location</small><strong><LocationPath segments={locationPathSegments(displayLocation)} /></strong></span></div>
+        <div className="item-detail-location">
+          <MapPin aria-hidden="true" />
+          <span><small>Location</small><strong><LocationPath segments={locationPathSegments(displayLocation)} /></strong></span>
+          {onStartTransfer && placement && <Button size="sm" variant="outline" className="ml-auto" onClick={() => {
+            const source = placement.container_id ? { kind: 'container' as const, id: placement.container_id }
+              : placement.zone_id ? { kind: 'zone' as const, id: placement.zone_id }
+              : placement.area_id ? { kind: 'area' as const, id: placement.area_id } : null
+            if (source) onStartTransfer(source, { kind: 'item', id: item.id })
+          }}>Start transfer</Button>}
+        </div>
         <dl className="item-detail-grid">
           <div><dt>Quantity</dt><dd>{Number(item.quantity)}{item.unit ? ` ${item.unit}` : ''}</dd></div>
           <div><dt>Code</dt><dd>{item.code}</dd></div>
@@ -244,7 +254,7 @@ export function AddItemDialog({ areas, containerPlacements, containers, eyebrow 
   )
 }
 
-export function ItemsView({ createRequestKey = 0, workspace, onCreateOpenChange, onCreated, onOpenLocation, onRevealConsumed, refreshKey = 0, revealItem, revealItemId, revealScanKey, token }: { createRequestKey?: number; workspace: Workspace; onCreateOpenChange?: (open: boolean) => void; onCreated?: (item: Item) => void; onOpenLocation: (target: { areaId: string; containerId?: string; zoneId?: string }) => void; onRevealConsumed?: () => void; refreshKey?: number; revealItem?: Item; revealItemId?: string; revealScanKey?: string; token: string }) {
+export function ItemsView({ createRequestKey = 0, workspace, onCreateOpenChange, onCreated, onOpenLocation, onRevealConsumed, onStartTransfer, refreshKey = 0, revealItem, revealItemId, revealScanKey, token }: { createRequestKey?: number; workspace: Workspace; onCreateOpenChange?: (open: boolean) => void; onCreated?: (item: Item) => void; onOpenLocation: (target: { areaId: string; containerId?: string; zoneId?: string }) => void; onRevealConsumed?: () => void; onStartTransfer?: (source: TransferLocation, entry: TransferEntry) => void; refreshKey?: number; revealItem?: Item; revealItemId?: string; revealScanKey?: string; token: string }) {
   const [items, setItems] = useState<Item[]>([])
   const [placements, setPlacements] = useState<ItemPlacement[]>([])
   const [areas, setAreas] = useState<Area[]>([])
@@ -358,7 +368,7 @@ export function ItemsView({ createRequestKey = 0, workspace, onCreateOpenChange,
           </table>
         ) : <EmptyState action={<Button className="primary-button compact" onClick={openAddItemDialog}><Plus aria-hidden="true" /> Add first item</Button>} description="Add your first item and place it directly in an area, zone, or container." icon={PackagePlus} title="No items yet" />}
       </section>
-      {selectedItem ? <ItemDetailsModal areas={areas} containerPlacements={containerPlacements} containers={containers} imageRevision={refreshKey} item={selectedItem} locationLabel={itemLocation(placements.find((entry) => entry.item_id === selectedItem.id), areas, zones, containers, containerPlacements)} onClose={() => setSelectedItem(null)} onDeleted={(itemId) => { setSelectedItem(null); setItems((current) => current.filter((item) => item.id !== itemId)); setPlacements((current) => current.filter((entry) => entry.item_id !== itemId)) }} onPlacementUpdated={(updated) => setPlacements((current) => [...current.filter((entry) => entry.item_id !== updated.item_id), updated])} onUpdated={(updated) => { setSelectedItem(updated); setItems((current) => current.map((item) => item.id === updated.id ? updated : item)) }} placement={placements.find((entry) => entry.item_id === selectedItem.id)} token={token} zones={zones} /> : null}
+      {selectedItem ? <ItemDetailsModal areas={areas} onStartTransfer={onStartTransfer} containerPlacements={containerPlacements} containers={containers} imageRevision={refreshKey} item={selectedItem} locationLabel={itemLocation(placements.find((entry) => entry.item_id === selectedItem.id), areas, zones, containers, containerPlacements)} onClose={() => setSelectedItem(null)} onDeleted={(itemId) => { setSelectedItem(null); setItems((current) => current.filter((item) => item.id !== itemId)); setPlacements((current) => current.filter((entry) => entry.item_id !== itemId)) }} onPlacementUpdated={(updated) => setPlacements((current) => [...current.filter((entry) => entry.item_id !== updated.item_id), updated])} onUpdated={(updated) => { setSelectedItem(updated); setItems((current) => current.map((item) => item.id === updated.id ? updated : item)) }} placement={placements.find((entry) => entry.item_id === selectedItem.id)} token={token} zones={zones} /> : null}
       <AddItemDialog areas={areas} containerPlacements={containerPlacements} containers={containers} finalFocus={addItemTriggerRef} onOpenChange={(open) => { setShowForm(open); onCreateOpenChange?.(open) }} onSubmit={submit} open={showForm} saving={saving} zones={zones} />
     </div>
   )
