@@ -16,7 +16,7 @@
     "@wherehouse/api-client": "workspace:*",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
-    "expo": "^54.0.0",
+    "expo": "^54.0.38",
     "expo-camera": "~17.0.10",
     "expo-file-system": "~19.0.24",
     "expo-image-picker": "~17.0.11",
@@ -36,7 +36,9 @@
     "tailwind-merge": "3.6.0"
   },
   "devDependencies": {
+    "@babel/plugin-transform-react-jsx": "^7.29.17",
     "@types/react": "~19.1.10",
+    "babel-preset-expo": "~54.0.12",
     "tailwindcss": "3.4.17",
     "typescript": "~5.9.2",
     "vitest": "^4.1.11"

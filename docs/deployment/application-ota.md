@@ -115,6 +115,11 @@ configuration and secrets, workspace/user/session/pairing state, primary-storage
 backup configuration, and Dropbox credentials remain in persistent appliance/system storage. It does
 not update Raspberry Pi OS, kernel, firmware, bootloader, Docker/runtime, or the SD-card image.
 
+The backend container installs from the same locked Python dependencies tested in CI.
+PostgreSQL minor releases and Debian security packages require separate appliance
+maintenance. Back up before updating the database image and check the PostgreSQL
+release notes for any post-update steps.
+
 ## Physical acceptance (required)
 
 On a Pi 4 running version N with real household, inventory, uploads, and realtime activity: publish
