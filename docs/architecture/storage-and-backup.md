@@ -127,3 +127,12 @@ scheduled backups. A durable journal records the original database before the me
 database changes. Recovery switches the database and media back together and verifies that the
 app can read the database before reporting completion. Successful restores retain the previous
 data for administrator recovery.
+
+### PostgreSQL maintenance
+
+Minor PostgreSQL image updates run on the appliance controller under the lifecycle and backup
+locks. The application API authorizes the owner and sends only a fixed operation and the selected
+version over the appliance socket. The controller verifies the independently signed database
+package, verifies a stored local backup before switching images, and records the prior image in a
+durable journal. Recovery reuses the same primary data directory and checks the running version and
+database-backed API. See [PostgreSQL maintenance updates](../deployment/postgresql-ota.md).

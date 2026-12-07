@@ -167,6 +167,7 @@ def parser() -> argparse.ArgumentParser:
     commands = result.add_subparsers(dest="command", required=True)
     create = commands.add_parser("create", help="create, verify, and store a backup")
     create.add_argument("--provider", choices=("local", "dropbox"), default=None)
+    create.add_argument("--verify-stored", action="store_true", help="read back and verify the stored backup")
     commands.add_parser("scheduled-snapshot", help="stage a scheduled snapshot")
     scheduled = commands.add_parser("scheduled-publish", help="store and verify a scheduled snapshot")
     scheduled.add_argument("key")
@@ -328,6 +329,11 @@ def main(argv: list[str] | None = None) -> int:
             artifact = create_snapshot(settings)
             verified = verify_artifact(artifact)
             stored = service.store(artifact)
+            if args.verify_stored:
+                with tempfile.TemporaryDirectory(prefix="verify-", dir=settings.backup_staging_dir) as directory:
+                    restored = service.retrieve(stored.key, Path(directory) / artifact.name)
+                    if restored.backup_id != verified.backup_id:
+                        raise BackupError("The backup destination returned a different archive")
             logger.info(
                 "backup completed backup_id=%s provider=%s", verified.backup_id, provider_name
             )

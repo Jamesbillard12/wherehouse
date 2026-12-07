@@ -16,7 +16,8 @@ class ApplianceUpdateClient:
                    "storage.migrate", "nas.enable", "nas.disable", "remote_admin.status",
                    "remote_admin.enable", "remote_admin.disable", "update_policy.status",
                    "update_policy.set", "backup.schedule", "backup.schedule.set",
-                   "printer.options", "printer.select", "restore.status", "restore.start"}
+                   "printer.options", "printer.select", "restore.status", "restore.start",
+                   "postgresql.status", "postgresql.check", "postgresql.install"}
         if operation not in allowed:
             raise ValueError("Unsupported appliance update operation")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:

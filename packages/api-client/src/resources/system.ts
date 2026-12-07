@@ -25,6 +25,33 @@ export function installUpdate(token: string, baseUrl?: string) {
   })
 }
 
+export type PostgresUpdateStatus =
+  | { phase: 'unsupported'; message: string }
+  | {
+      phase: 'idle' | 'checking' | 'available' | 'downloading' | 'backing_up' | 'installing'
+        | 'rolling_back' | 'completed' | 'failed' | 'rolled_back' | 'recovery_required'
+      message: string
+      currentVersion: string | null
+      availableVersion: string | null
+      targetVersion: string | null
+      backupKey: string | null
+      updatedAt: string | null
+    }
+
+export function getPostgresUpdate(token: string) {
+  return apiRequest<PostgresUpdateStatus>('/system/postgresql-update', { token })
+}
+
+export function checkPostgresUpdate(token: string) {
+  return apiRequest<PostgresUpdateStatus>('/system/postgresql-update/check', { token, method: 'POST' })
+}
+
+export function installPostgresUpdate(token: string, version: string) {
+  return apiRequest<PostgresUpdateStatus>('/system/postgresql-update/install', {
+    token, method: 'POST', body: { version },
+  })
+}
+
 export function getAutomaticUpdatePolicy(token: string, baseUrl?: string) {
   return apiRequest<AutomaticUpdatePolicy>('/system/update/policy', { baseUrl, token })
 }

@@ -63,6 +63,7 @@ import { ExternalDriveSetup, useExternalDriveSetup } from "../storage/ExternalDr
 import { BackupRestoreCard } from "./BackupRestoreCard";
 import { BackupScheduleCard } from "./BackupScheduleCard";
 import { DropboxConnectDialog } from "./DropboxConnectDialog";
+import { PostgresUpdateCard } from "./PostgresUpdateCard";
 import { PrinterSettings } from "./PrinterSettings";
 
 const sections: { id: SettingsSection; label: string; icon: typeof House }[] = [
@@ -223,7 +224,11 @@ function NetworkStorageSettings({ isOwner, token }: { isOwner: boolean; token: s
 }
 
 function SystemSettings({ isOwner, token }: { isOwner: boolean; token: string }) {
-  return <><SoftwareUpdate isOwner={isOwner} token={token} /><RemoteAdministration isOwner={isOwner} token={token} /></>;
+  return <>
+    <SoftwareUpdate isOwner={isOwner} token={token} />
+    {isOwner ? <PostgresUpdateCard token={token} /> : null}
+    <RemoteAdministration isOwner={isOwner} token={token} />
+  </>;
 }
 
 function RemoteAdministration({ isOwner, token }: { isOwner: boolean; token: string }) {

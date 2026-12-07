@@ -40,6 +40,14 @@ BACKUP_RUN_LOCK = "backup-run.lock"
 BACKUP_SCHEDULE_STATE = "backup-schedule.json"
 RESTORE_STATE = "backup-restore.json"
 RESTORE_ACTIVE = {"preparing", "activating", "recovery_required"}
+POSTGRES_STATE = "postgresql-update.json"
+POSTGRES_IMAGE = "postgres:17-bookworm"
+POSTGRES_TAG = "wherehouse-postgresql"
+POSTGRES_VERSION = re.compile(r"17\.(0|[1-9][0-9]{0,3})")
+POSTGRES_DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+POSTGRES_RELEASES = "https://github.com/Jamesbillard12/wherehouse/releases/"
+POSTGRES_FEED = POSTGRES_RELEASES + "download/postgresql-stable/postgresql.json"
+POSTGRES_INTERRUPTED = {"checking", "downloading", "backing_up", "installing", "rolling_back"}
 RESTORE_BACKUP_KEY = re.compile(r"wherehouse-(?:scheduled-)?[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}\.whbackup")
 STORAGE_STATE_NAME = "storage-state.json"
 STORAGE_MOUNT = Path("/mnt/wherehouse-storage")
@@ -282,7 +290,8 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download(url: str, destination: Path, expected_size: int | None = None) -> None:
+def download(url: str, destination: Path, expected_size: int | None = None,
+             *, maximum_size: int | None = None) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(f".{destination.name}.partial")
     temporary.unlink(missing_ok=True)
@@ -291,7 +300,16 @@ def download(url: str, destination: Path, expected_size: int | None = None) -> N
             length = response.headers.get("Content-Length")
             if length and expected_size is not None and int(length) != expected_size:
                 raise RuntimeError("Downloaded release size does not match manifest")
-            shutil.copyfileobj(response, target, length=1024 * 1024)
+            limit = expected_size if expected_size is not None else maximum_size
+            if limit is None:
+                shutil.copyfileobj(response, target, length=1024 * 1024)
+            else:
+                remaining = limit
+                while chunk := response.read(min(1024 * 1024, remaining + 1)):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise RuntimeError("Downloaded file exceeds the allowed size")
+                    target.write(chunk)
             target.flush()
             os.fsync(target.fileno())
         if expected_size is not None and temporary.stat().st_size != expected_size:
@@ -412,10 +430,12 @@ def activate_updater(root: Path, release: str, manifest: dict) -> None:
 
 
 class LifecycleLock:
-    def __init__(self, root: Path, *, name: str = LOCK_NAME, recovering_restore: bool = False):
+    def __init__(self, root: Path, *, name: str = LOCK_NAME, recovering_restore: bool = False,
+                 recovering_postgres: bool = False):
         directory = APPLIANCE_SOCKET.parent if root == DEFAULT_ROOT and name == LOCK_NAME else root / "config"
         self.path = directory / name
         self.check_restore = name == LOCK_NAME and not recovering_restore
+        self.check_postgres = name == LOCK_NAME and not recovering_postgres
         self.root = root
         self.handle = None
 
@@ -430,6 +450,8 @@ class LifecycleLock:
         try:
             if self.check_restore and restore_state(self.root)["phase"] in RESTORE_ACTIVE:
                 raise RuntimeError("Restore recovery is already running")
+            if self.check_postgres and postgres_state(self.root)["phase"] in POSTGRES_INTERRUPTED | {"recovery_required"}:
+                raise RuntimeError("PostgreSQL maintenance is already running or needs recovery")
         except BaseException:
             self.__exit__()
             raise
@@ -1433,7 +1455,266 @@ def schedule_restore(root: Path, payload: dict) -> tuple[dict, threading.Thread 
         raise
 
 
+def postgres_state(root: Path) -> dict:
+    path = root / "config" / POSTGRES_STATE
+    return json.loads(path.read_text()) if path.exists() else {
+        "phase": "idle", "message": "Check for a PostgreSQL security update.",
+    }
+
+
+def write_postgres_state(root: Path, state: dict, phase: str, message: str) -> None:
+    state.update(phase=phase, message=message, updatedAt=utc_now())
+    config = root / "config"
+    atomic_write(config / POSTGRES_STATE, json.dumps(state) + "\n")
+    sync_directory(config)
+
+
+def postgres_command(*args: str, timeout: int = 10) -> str:
+    return subprocess.run(args, capture_output=True, text=True, check=True, timeout=timeout).stdout.strip()
+
+
+def postgres_version(root: Path) -> str:
+    number = postgres_command(
+        *compose_command(root), "exec", "-T", "postgres", "sh", "-ec",
+        'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SHOW server_version_num"',
+        timeout=3,
+    )
+    if not re.fullmatch(r"[1-9][0-9]{4,6}", number):
+        raise RuntimeError("PostgreSQL did not report a valid version")
+    major, minor = divmod(int(number), 10000)
+    return f"{major}.{minor}"
+
+
+def postgres_status(root: Path, state: dict | None = None) -> dict:
+    if state is None:
+        state = postgres_state(root)
+        if state["phase"] not in POSTGRES_INTERRUPTED | {"recovery_required"}:
+            try:
+                version = postgres_version(root)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                version = None
+            if version != state.get("currentVersion"):
+                state.update(currentVersion=version, availableVersion=None)
+                if state["phase"] == "available":
+                    state.update(phase="idle", message="Check again for updates to the installed version.")
+    return {key: state.get(key) for key in (
+        "phase", "message", "currentVersion", "availableVersion", "targetVersion", "backupKey", "updatedAt",
+    )}
+
+
+def postgres_manifest_url(root: Path) -> str:
+    app_url = source_url(root)
+    override = parse_env(root / "config/appliance.env").get("WHEREHOUSE_POSTGRES_MANIFEST_URL")
+    if override:
+        url = parse.urlsplit(override)
+        if url.scheme == "https" and url.hostname and not (url.username or url.password or url.query or url.fragment):
+            return override
+        raise RuntimeError("The PostgreSQL release feed must use a trusted HTTPS URL")
+    if not app_url.startswith(POSTGRES_RELEASES):
+        raise RuntimeError("A PostgreSQL release feed is not configured for this appliance")
+    return POSTGRES_FEED
+
+
+def validate_postgres_manifest(data: object) -> dict:
+    if not isinstance(data, dict) or (data.get("format"), data.get("architecture")) != ("wherehouse-postgresql-v1", ARCHITECTURE):
+        raise RuntimeError("Unsupported PostgreSQL release format")
+    version = data.get("version")
+    previous = data.get("minimumVersion")
+    if not all(isinstance(value, str) and POSTGRES_VERSION.fullmatch(value) for value in (version, previous)):
+        raise RuntimeError("The release must specify PostgreSQL 17 minor versions")
+    if int(version.split(".")[1]) <= int(previous.split(".")[1]):
+        raise RuntimeError("PostgreSQL downgrades are not supported")
+    size = data.get("size")
+    if (type(size) is not int or not 0 < size <= 1024**3
+            or not re.fullmatch(r"[a-f0-9]{64}", str(data.get("sha256")))
+            or not POSTGRES_DIGEST.fullmatch(str(data.get("imageId")))):
+        raise RuntimeError("Invalid PostgreSQL image metadata")
+    return data
+
+
+def fetch_postgres_manifest(root: Path, public_key: Path, directory: Path) -> tuple[dict | None, str]:
+    url = postgres_manifest_url(root)
+    path = directory / "postgresql.json"
+    signature = directory / "postgresql.json.sig"
+    try:
+        download(url, path, maximum_size=64 * 1024)
+    except error.HTTPError as exc:
+        if exc.code == 404 and url == POSTGRES_FEED:
+            return None, url
+        raise
+    download(url + ".sig", signature, maximum_size=16 * 1024)
+    verify_signature(path, signature, public_key)
+    return validate_postgres_manifest(json.loads(path.read_text())), url
+
+
+def load_postgres_package(manifest: dict, url: str, directory: Path) -> None:
+    tag = f"{POSTGRES_TAG}:{manifest['version']}"
+    archive = directory / f"wherehouse-postgresql-{manifest['version']}-{manifest['sha256']}.tar"
+    download(parse.urljoin(url, archive.name), archive, manifest["size"])
+    if sha256(archive) != manifest["sha256"]:
+        raise RuntimeError("PostgreSQL package checksum does not match the signed release")
+    with tarfile.open(archive, "r:") as bundle:
+        metadata = bundle.getmember("manifest.json")
+        if not metadata.isfile() or metadata.size > 64 * 1024:
+            raise RuntimeError("Invalid PostgreSQL package metadata")
+        with bundle.extractfile(metadata) as index:
+            images = json.load(index)
+        if (not isinstance(images, list) or len(images) != 1 or not isinstance(images[0], dict)
+                or images[0].get("RepoTags") != [tag]):
+            raise RuntimeError("The PostgreSQL package must contain exactly one versioned image")
+    postgres_command("docker", "load", "--input", str(archive), timeout=300)
+    details = postgres_command("docker", "image", "inspect", "--format", "{{.Id}} {{.Architecture}}", tag)
+    if details != f"{manifest['imageId']} {ARCHITECTURE}":
+        raise RuntimeError("The loaded PostgreSQL image does not match the signed ARM64 image")
+
+
+def postgres_container_image(root: Path) -> str:
+    container = postgres_command(*compose_command(root), "ps", "-q", "postgres")
+    if not container:
+        raise RuntimeError("The PostgreSQL container is unavailable")
+    image = _json_command(["docker", "inspect", container])[0]
+    mount = next((item for item in image["Mounts"] if item["Destination"] == "/var/lib/postgresql/data"), {})
+    if (mount.get("Type") != "bind" or mount.get("Source") != str(root / "postgres")
+            or not POSTGRES_DIGEST.fullmatch(image["Image"])):
+        raise RuntimeError("The running PostgreSQL container does not use the appliance data directory")
+    config = _json_command([*compose_command(root), "config", "--format", "json"])["services"]["postgres"]
+    if config["image"] != POSTGRES_IMAGE or not any(
+        item.get("source") == str(root / "postgres") and item.get("type") == "bind"
+        and item.get("target") == "/var/lib/postgresql/data" for item in config["volumes"]
+    ):
+        raise RuntimeError("The configured PostgreSQL container does not use the appliance data directory")
+    if (root / "postgres/PG_VERSION").read_text().strip() != "17":
+        raise RuntimeError("Existing PostgreSQL 17 data is required")
+    return image["Image"]
+
+
+def postgres_api_schema() -> str:
+    with request.urlopen("http://127.0.0.1/api/v1/system/status", timeout=5) as response:
+        status = json.load(response)
+    if status.get("ready") is not True or not status.get("schema_version"):
+        raise RuntimeError("The API could not verify the PostgreSQL database")
+    return status["schema_version"]
+
+
+def start_postgres_image(root: Path, image: str, version: str, schema: str) -> None:
+    compose(root, "stop", "api")
+    postgres_command("docker", "tag", image, POSTGRES_IMAGE)
+    compose(root, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90", "postgres")
+    if postgres_version(root) != version or postgres_container_image(root) != image:
+        raise RuntimeError("PostgreSQL did not start with the expected image and version")
+    compose(root, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "api", "web")
+    verify_http_services()
+    if postgres_api_schema() != schema:
+        raise RuntimeError("The installed database schema changed unexpectedly")
+
+
+def rollback_postgres(root: Path, state: dict) -> None:
+    backup_failed = state["phase"] == "backing_up"
+    write_postgres_state(root, state, "rolling_back", "Restoring the previous PostgreSQL image.")
+    try:
+        validate_storage(root, minimum_free=0)
+        start_postgres_image(root, state["previousImage"], state["currentVersion"], state["schema"])
+    except Exception as exc:
+        print(f"wherehouse-ops: PostgreSQL recovery failed ({type(exc).__name__})", file=sys.stderr)
+        write_postgres_state(root, state, "recovery_required",
+                             "PostgreSQL recovery could not verify the appliance. Contact WhereHouse support.")
+    else:
+        message = ("The local backup could not be verified. Your previous PostgreSQL version is healthy."
+                   if backup_failed else
+                   "The update stopped and the previous PostgreSQL version is healthy.")
+        write_postgres_state(root, state, "rolled_back", message)
+
+
+def recover_interrupted_postgres(root: Path) -> None:
+    state = postgres_state(root)
+    if state["phase"] not in POSTGRES_INTERRUPTED | {"recovery_required"}:
+        return
+    with LifecycleLock(root, recovering_postgres=True), LifecycleLock(root, name=BACKUP_RUN_LOCK):
+        if state.get("previousImage"):
+            rollback_postgres(root, state)
+        else:
+            write_postgres_state(root, state, "failed", "The PostgreSQL update was interrupted before installation.")
+        shutil.rmtree(root / "releases/postgresql-work", ignore_errors=True)
+
+
+def run_postgres_update(root: Path, public_key: Path, state: dict, lifecycle: LifecycleLock) -> None:
+    directory = root / "releases/postgresql-work"
+    backup_lock = None
+    try:
+        current = postgres_version(root)
+        state.update(currentVersion=current)
+        directory.mkdir(parents=True, exist_ok=True)
+        manifest, url = fetch_postgres_manifest(root, public_key, directory)
+        candidate = None
+        if manifest and POSTGRES_VERSION.fullmatch(current):
+            minor = int(current.split(".")[1])
+            minimum = int(manifest["minimumVersion"].split(".")[1])
+            target_minor = int(manifest["version"].split(".")[1])
+            if minimum <= minor < target_minor:
+                candidate = manifest["version"]
+        target = state.get("targetVersion")
+        if target is None:
+            state.update(availableVersion=candidate)
+            message = "A PostgreSQL update is available." if candidate else "No update is available for this PostgreSQL version."
+            write_postgres_state(root, state, "available" if candidate else "idle", message)
+            return
+        if candidate != target:
+            raise RuntimeError("The selected release is no longer available for the running PostgreSQL version")
+        validate_storage(root, minimum_free=manifest["size"] + 1024**3)
+        write_postgres_state(root, state, "downloading", "Downloading and verifying the signed PostgreSQL image.")
+        load_postgres_package(manifest, url, directory)
+        lock = LifecycleLock(root, name=BACKUP_RUN_LOCK)
+        lock.__enter__()
+        backup_lock = lock
+        previous = postgres_container_image(root)
+        schema = postgres_api_schema()
+        postgres_command("docker", "tag", previous, f"{POSTGRES_TAG}:previous")
+        state.update(previousImage=previous, schema=schema)
+        write_postgres_state(root, state, "backing_up", "Creating and verifying a local recovery backup.")
+        compose(root, "stop", "api")
+        snapshot = _json_command([
+            *compose_command(root), "run", "--rm", "-T", "--no-deps", "api",
+            "/app/.venv/bin/python", "-m", "app.application.backups.cli",
+            "create", "--provider", "local", "--verify-stored",
+        ])
+        state.update(backupKey=snapshot["key"])
+        write_postgres_state(root, state, "installing", "Restarting PostgreSQL and verifying WhereHouse.")
+        start_postgres_image(root, manifest["imageId"], target, schema)
+        state.update(currentVersion=target)
+        write_postgres_state(root, state, "completed", "PostgreSQL was updated and WhereHouse is healthy.")
+    except Exception as exc:
+        print(f"wherehouse-ops: PostgreSQL update failed in {state['phase']} ({type(exc).__name__})", file=sys.stderr)
+        if state.get("previousImage"):
+            rollback_postgres(root, {**state, "currentVersion": current})
+        else:
+            write_postgres_state(root, state, "failed", "The PostgreSQL update could not be prepared. Check the appliance connection and storage, then try again.")
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+        if backup_lock is not None:
+            backup_lock.__exit__()
+        lifecycle.__exit__()
+
+
+def schedule_postgres_update(root: Path, public_key: Path, *, install: bool,
+                             target: object = None) -> tuple[dict, threading.Thread]:
+    lifecycle = LifecycleLock(root)
+    lifecycle.__enter__()
+    try:
+        previous = postgres_state(root)
+        if install and (not isinstance(target, str) or not POSTGRES_VERSION.fullmatch(target)
+                        or previous.get("availableVersion") != target):
+            raise RuntimeError("Check for updates and select the available PostgreSQL version")
+        state = {"currentVersion": previous.get("currentVersion"), "targetVersion": target if install else None}
+        write_postgres_state(root, state, "checking", "Checking for a signed PostgreSQL release.")
+        worker = threading.Thread(target=run_postgres_update, args=(root, public_key, state, lifecycle), daemon=True)
+        return postgres_status(root, state), worker
+    except BaseException:
+        lifecycle.__exit__()
+        raise
+
+
 def serve(root: Path, socket_path: Path, public_key: Path) -> None:
+    recover_interrupted_postgres(root)
     recover_interrupted_restore(root)
     recover_interrupted_update(root)
     storage = read_storage_state(root)
@@ -1448,7 +1729,7 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
     # account permission to trigger privileged lifecycle/storage operations.
     os.chmod(socket_path, 0o660)
     server.listen(8)
-    if read_update_policy(root)["policy"] == "all":
+    if read_update_policy(root)["policy"] == "all" and postgres_state(root)["phase"] != "recovery_required":
         start_update(root, public_key)
     schedule = read_backup_schedule(root)
     if schedule["phase"] == "running":
@@ -1516,6 +1797,13 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                     response = {"ok": True, "status": restore_status(root)}
                 elif command == "restore.start":
                     status, worker = schedule_restore(root, payload)
+                    response = {"ok": True, "status": status}
+                elif command == "postgresql.status":
+                    response = {"ok": True, "status": postgres_status(root)}
+                elif command in {"postgresql.check", "postgresql.install"}:
+                    status, worker = schedule_postgres_update(
+                        root, public_key, install=command == "postgresql.install", target=payload.get("version"),
+                    )
                     response = {"ok": True, "status": status}
                 elif command == "backup.schedule":
                     response = {"ok": True, "status": backup_schedule_status(root)}
@@ -1600,9 +1888,10 @@ def main() -> int:
             validate_storage(args.root)
             # The controller starts before the appliance and repairs an interrupted switch.
             deadline = time.monotonic() + 180
-            while restore_state(args.root)["phase"] in RESTORE_ACTIVE:
+            while (restore_state(args.root)["phase"] in RESTORE_ACTIVE
+                   or postgres_state(args.root)["phase"] in POSTGRES_INTERRUPTED | {"recovery_required"}):
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("Appliance restore recovery must finish before starting")
+                    raise RuntimeError("Appliance maintenance recovery must finish before starting")
                 time.sleep(2)
         elif args.command == "load-images":
             load_images(args.root)

@@ -1,8 +1,11 @@
 import asyncio
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.api.dependencies import Principal
+from app.api.v1.routes import system
 from app.main import app
 
 
@@ -76,3 +79,24 @@ def test_remote_administration_is_owner_guarded_and_key_is_only_forwarded_to_hos
     require_owner.assert_awaited_once()
     request.assert_awaited_once_with("remote_admin.enable", {"publicKey": body.public_key})
     assert "publicKey" not in payload
+
+
+def test_postgres_install_is_owner_guarded_and_forwards_only_confirmed_version() -> None:
+    principal = Principal(user=MagicMock(), method="user_session")
+    with patch.object(system, "require_instance_owner") as owner, patch.object(
+        system, "appliance_request", return_value={"phase": "checking"},
+    ) as host:
+        result = asyncio.run(system.install_postgres_update(
+            system.PostgresUpdateRequest(version="17.12"), principal, MagicMock(),
+        ))
+    assert result == {"phase": "checking"}
+    owner.assert_awaited_once()
+    host.assert_awaited_once_with("postgresql.install", {"version": "17.12"})
+
+
+def test_postgres_maintenance_rejects_device_credentials_before_contacting_host() -> None:
+    principal = Principal(user=MagicMock(), method="device")
+    with patch.object(system, "appliance_request") as host, pytest.raises(system.HTTPException) as reason:
+        asyncio.run(system.check_postgres_update(principal, MagicMock()))
+    assert reason.value.status_code == 403
+    host.assert_not_awaited()
