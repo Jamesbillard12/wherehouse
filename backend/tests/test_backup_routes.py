@@ -133,3 +133,33 @@ async def test_insufficient_staging_space_returns_an_actionable_error(monkeypatc
     assert failure.value.status_code == 503
     assert failure.value.detail == "Insufficient free space"
     artifact.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_restore_requires_a_signed_in_owner(monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(backups, "get_settings", lambda: Settings(storage_management_enabled=True))
+    device = Principal(user=principal().user, method="device")
+    with pytest.raises(HTTPException) as device_error:
+        await backups.restore_status(device, OwnerSession())
+    assert device_error.value.status_code == 403
+
+    member = SimpleNamespace(scalar=AsyncMock(return_value=None))
+    with pytest.raises(HTTPException) as member_error:
+        await backups.restore_status(principal(), member)
+    assert member_error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_restore_cannot_start_without_typed_confirmation(monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(backups, "get_settings", lambda: Settings(storage_management_enabled=True))
+    payload = backups.RestoreRequest(
+        provider="local", key="wherehouse-20261206T040000Z-abcdef12.whbackup",
+        confirmation="restore", operation_id="a" * 32,
+    )
+    with pytest.raises(HTTPException) as rejection:
+        await backups.start_restore(payload, principal(), OwnerSession())
+    assert rejection.value.status_code == 422

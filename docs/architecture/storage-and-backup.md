@@ -110,3 +110,20 @@ after downtime. It coordinates scheduled snapshots with storage moves, updates, 
 backup jobs. One verified artifact can serve both destinations. Retention tracks which
 scheduled artifacts were verified and only removes older scheduled copies after successful
 verification at the destination. Dropbox scheduling is tied to the approved account connection.
+
+
+### Appliance restore
+
+The web restore uses the existing instance-owner authorization and requires a signed-in user
+session. Backup providers only supply bytes. The appliance verifies those bytes against its
+locally recorded SHA-256 before passing a dump to PostgreSQL. Archive checksums cover corruption
+and are verified separately. Receipts stay with the appliance configuration across storage
+migration and OTA and are never copied into the backup artifact.
+
+The privileged controller accepts a fixed restore operation with a provider, validated archive
+key, and client operation ID. It stages a clean PostgreSQL database and media directory on
+primary storage. The lifecycle and backup locks coordinate with OTA, storage migration, and
+scheduled backups. A durable journal records the original database before the media or active
+database changes. Recovery switches the database and media back together and verifies that the
+app can read the database before reporting completion. Successful restores retain the previous
+data for administrator recovery.

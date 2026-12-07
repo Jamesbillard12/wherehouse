@@ -72,3 +72,32 @@ export function saveBackupSchedule(token: string, settings: BackupScheduleSettin
     baseUrl, token, method: "PUT", body: settings,
   });
 }
+
+export type RestoreBackup = {
+  key: string;
+  created_at: string;
+  size: number;
+};
+
+export type BackupRestoreStatus = {
+  phase: "idle" | "preparing" | "activating" | "completed" | "failed" | "recovery_required";
+  operationId: string | null;
+  updatedAt: string | null;
+  message: string | null;
+};
+
+export function getBackupRestoreStatus(token: string, baseUrl?: string) {
+  return apiRequest<BackupRestoreStatus>("/backups/restore/status", { baseUrl, token });
+}
+
+export function listRestoreBackups(token: string, provider: BackupScheduleDestination, baseUrl?: string) {
+  return apiRequest<RestoreBackup[]>(`/backups/restore/options?provider=${provider}`, { baseUrl, token, timeoutMs: 90_000 });
+}
+
+export function startBackupRestore(
+  token: string,
+  body: { provider: BackupScheduleDestination; key: string; confirmation: string; operation_id: string },
+  baseUrl?: string,
+) {
+  return apiRequest<BackupRestoreStatus>("/backups/restore", { baseUrl, token, method: "POST", body });
+}

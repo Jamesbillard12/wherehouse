@@ -90,6 +90,35 @@ of scheduled uploads for that connection. Manual backups remain available betwee
 Scheduled backups need the updated appliance controller. A staged controller becomes active
 when its host service next starts.
 
+## Restore from Settings on an existing Pi
+
+1. Sign in as an instance owner and open **Settings → Backup & Restore → Restore from backup**.
+2. Choose **Local storage** or the connected **Dropbox** account, then select a backup by its date and time.
+3. Review the restore scope, type `RESTORE BACKUP`, and select **Restore backup**.
+4. When WhereHouse returns, sign in with an account from the backup. Verify your households,
+   inventory, QR identifiers, and images. Pair devices again if needed.
+
+The restore replaces data and images for the entire appliance. Changes made after the selected
+snapshot disappear from the active app. The Pi keeps its appliance configuration, including
+primary storage and Dropbox credentials.
+
+The backup must have been created on this appliance after installing the in-app restore update,
+and its schema must match the installed app. WhereHouse checks the archive against a digest saved
+separately at backup creation. Create a new backup to get an in-app restore point. Use the clean
+restore procedure below for older archives and migration to another Pi.
+
+The controller restores to a separate database and media directory while the current app remains
+available. It briefly stops the app to switch both together. If activation fails or the Pi
+restarts during the switch, the controller switches back to the previous database and media.
+After a successful restore, the previous database and images are kept for administrator recovery.
+These copies use primary storage. The recovery journal at `config/backup-restore.json` records
+the last operation and its previous database. The corresponding directory
+`restore-work/<operation-id>/previous-media` contains the previous images after successful
+activation. Keep these until an administrator has verified the restored app and reviewed retention.
+
+In-app restore needs the updated appliance controller as well as the updated web and API
+images. A staged controller becomes active when its host service next starts.
+
 ## Clean restore
 
 Create a brand-new empty PostgreSQL database and an empty media destination, configure the new
@@ -113,6 +142,5 @@ into an existing instance. Pre-workspace format-v1 artifacts remain verifiable, 
 revision prevents restoring them directly into the workspace schema.
 
 Secrets and active session/device credentials are not restored. Re-enter environment secrets, sign
-in again, re-pair mobile clients, resync their caches, and review old queued mutations. Version 1
-does not support in-place restore, merges, older-schema migration during restore, or encryption.
+in again, re-pair mobile clients, resync their caches, and review old queued mutations. The administrator CLI requires a clean target and the matching schema. Version 1 archives are unencrypted.
 Run a periodic clean-environment drill; successful creation or upload alone is not recovery evidence.

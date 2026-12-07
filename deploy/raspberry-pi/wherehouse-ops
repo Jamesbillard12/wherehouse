@@ -38,6 +38,9 @@ STATE_NAME = "update-state.json"
 LOCK_NAME = "lifecycle.lock"
 BACKUP_RUN_LOCK = "backup-run.lock"
 BACKUP_SCHEDULE_STATE = "backup-schedule.json"
+RESTORE_STATE = "backup-restore.json"
+RESTORE_ACTIVE = {"preparing", "activating", "recovery_required"}
+RESTORE_BACKUP_KEY = re.compile(r"wherehouse-(?:scheduled-)?[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}\.whbackup")
 STORAGE_STATE_NAME = "storage-state.json"
 STORAGE_MOUNT = Path("/mnt/wherehouse-storage")
 APPLIANCE_SOCKET = Path("/run/wherehouse/ops.sock")
@@ -409,9 +412,11 @@ def activate_updater(root: Path, release: str, manifest: dict) -> None:
 
 
 class LifecycleLock:
-    def __init__(self, root: Path, *, name: str = LOCK_NAME):
+    def __init__(self, root: Path, *, name: str = LOCK_NAME, recovering_restore: bool = False):
         directory = APPLIANCE_SOCKET.parent if root == DEFAULT_ROOT and name == LOCK_NAME else root / "config"
         self.path = directory / name
+        self.check_restore = name == LOCK_NAME and not recovering_restore
+        self.root = root
         self.handle = None
 
     def __enter__(self):
@@ -422,6 +427,12 @@ class LifecycleLock:
         except BlockingIOError as exc:
             self.handle.close()
             raise RuntimeError("Another appliance lifecycle operation is already running") from exc
+        try:
+            if self.check_restore and restore_state(self.root)["phase"] in RESTORE_ACTIVE:
+                raise RuntimeError("Restore recovery is already running")
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *_args):
@@ -1263,7 +1274,167 @@ def printer_selection(action: str, printer_id: str | None = None) -> dict:
     return response["status"]
 
 
+def restore_state(root: Path) -> dict:
+    path = root / "config" / RESTORE_STATE
+    return json.loads(path.read_text()) if path.exists() else {"phase": "idle"}
+
+
+def restore_status(root: Path) -> dict:
+    state = restore_state(root)
+    return {key: state.get(key) for key in ("phase", "operationId", "message", "updatedAt")}
+
+
+def sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def write_restore_state(root: Path, state: dict, phase: str, message: str) -> None:
+    state.update(phase=phase, message=message, updatedAt=utc_now())
+    config = root / "config"
+    atomic_write(config / RESTORE_STATE, json.dumps(state) + "\n")
+    sync_directory(config)
+
+
+def set_restore_database(root: Path, database: str) -> None:
+    env = root / "config/appliance.env"
+    values = parse_env(env)
+    values["POSTGRES_DB"] = database
+    atomic_write(env, "".join(f"{key}={value}\n" for key, value in values.items()))
+    sync_directory(env.parent)
+
+
+def move_restore_media(source: Path, target: Path) -> None:
+    source.rename(target)
+    sync_directory(source.parent)
+    sync_directory(target.parent)
+
+
+def restore_work(root: Path, operation_id: str) -> Path:
+    if not re.fullmatch(r"[a-f0-9]{32}", operation_id):
+        raise RuntimeError("Invalid restore operation")
+    return root / "restore-work" / operation_id
+
+
+def restore_compose_ready(root: Path) -> None:
+    compose(root, "up", "-d", "--wait", "--wait-timeout", "120")
+    verify_http_services()
+    try:
+        with request.urlopen("http://127.0.0.1/api/v1/system/status", timeout=10) as response:
+            if not json.load(response).get("schema_version"):
+                raise RuntimeError("The API could not read the restored database")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("The API could not read the appliance database") from exc
+
+
+def rollback_restore(root: Path, state: dict) -> None:
+    try:
+        validate_storage(root, minimum_free=0)
+        work = restore_work(root, state["operationId"])
+        compose(root, "stop", "web", "api")
+        previous = work / "previous-media"
+        if previous.exists():
+            uploads = root / "uploads"
+            if uploads.exists():
+                move_restore_media(uploads, work / "failed-media")
+            move_restore_media(previous, uploads)
+        set_restore_database(root, state["previousDatabase"])
+        restore_compose_ready(root)
+        write_restore_state(root, state, "failed", "Restore failed. The previous database and images are active.")
+    except (OSError, RuntimeError, subprocess.CalledProcessError):
+        write_restore_state(root, state, "recovery_required",
+                            "Automatic recovery could not finish. Reconnect primary storage or contact support.")
+
+
+def recover_interrupted_restore(root: Path) -> None:
+    state = restore_state(root)
+    if state["phase"] not in RESTORE_ACTIVE:
+        return
+    with LifecycleLock(root, recovering_restore=True), LifecycleLock(root, name=BACKUP_RUN_LOCK):
+        if state["phase"] == "preparing":
+            write_restore_state(root, state, "failed", "Restore was interrupted before switching data.")
+        else:
+            rollback_restore(root, state)
+
+
+def run_restore(root: Path, state: dict, provider: str, key: str, lifecycle: LifecycleLock) -> None:
+    candidate_database = None
+    try:
+        with LifecycleLock(root, name=BACKUP_RUN_LOCK):
+            validate_storage(root)
+            verify_appliance_data_mounts(root)
+            work = restore_work(root, state["operationId"])
+            work.mkdir(mode=0o700, parents=True)
+            sync_directory(work.parent)
+            (work / "candidate-media").mkdir()
+            database = f'wherehouse_restore_{state["operationId"]}'
+            user = parse_env(root / "config/appliance.env")["POSTGRES_USER"]
+            compose(root, "exec", "-T", "postgres", "createdb", "-U", user, "--", database)
+            candidate_database = database
+            compose(root, "run", "--rm", "-T", "--no-deps", "api", "/app/.venv/bin/python", "-m", "app.application.backups.cli",
+                    "stage-restore", state["operationId"], provider, key)
+            validate_storage(root)
+            os.sync()
+            write_restore_state(root, state, "activating", "Switching to the restored database and images.")
+            try:
+                compose(root, "stop", "web", "api")
+                move_restore_media(root / "uploads", work / "previous-media")
+                move_restore_media(work / "candidate-media", root / "uploads")
+                set_restore_database(root, database)
+                restore_compose_ready(root)
+                write_restore_state(root, state, "completed", "Restore complete. Sign in with an account from the backup.")
+            except (OSError, RuntimeError, subprocess.CalledProcessError):
+                rollback_restore(root, state)
+    except (OSError, RuntimeError, subprocess.CalledProcessError, KeyError):
+        if state["phase"] == "preparing":
+            if candidate_database:
+                try:
+                    validate_storage(root, minimum_free=0)
+                    compose(root, "exec", "-T", "postgres", "dropdb", "-U", user, "--", candidate_database)
+                    shutil.rmtree(work / "candidate-media")
+                except (OSError, RuntimeError, subprocess.CalledProcessError):
+                    print("Could not remove an unused restore candidate", file=sys.stderr)
+            write_restore_state(root, state, "failed",
+                                "The backup could not be retrieved or prepared. The current data is active.")
+        elif state["phase"] == "activating":
+            # A failed journal write must remain visible for restart recovery.
+            print("Could not persist the restore recovery state", file=sys.stderr)
+    finally:
+        lifecycle.__exit__()
+
+
+def schedule_restore(root: Path, payload: dict) -> tuple[dict, threading.Thread | None]:
+    provider, key, operation_id = (payload.get(name) for name in ("provider", "key", "operation_id"))
+    if (provider not in ("local", "dropbox") or not isinstance(key, str)
+            or not RESTORE_BACKUP_KEY.fullmatch(key)
+            or not isinstance(operation_id, str) or not re.fullmatch(r"[a-f0-9]{32}", operation_id)
+            or payload.get("confirmation") != "RESTORE BACKUP"):
+        raise RuntimeError("Invalid restore request")
+    if restore_state(root).get("operationId") == operation_id:
+        return restore_status(root), None
+    lifecycle = LifecycleLock(root)
+    lifecycle.__enter__()
+    try:
+        validate_storage(root)
+        if restore_work(root, operation_id).exists():
+            raise RuntimeError("Restore operation was already used")
+        previous_database = parse_env(root / "config/appliance.env").get("POSTGRES_DB")
+        if not previous_database or not re.fullmatch(r"[a-z0-9_]{1,63}", previous_database):
+            raise RuntimeError("Could not identify the current database")
+        state = {"operationId": operation_id, "previousDatabase": previous_database}
+        write_restore_state(root, state, "preparing", "Verifying the backup and preparing the restored data.")
+        worker = threading.Thread(target=run_restore, args=(root, state, provider, key, lifecycle), daemon=True)
+        return restore_status(root), worker
+    except BaseException:
+        lifecycle.__exit__()
+        raise
+
+
 def serve(root: Path, socket_path: Path, public_key: Path) -> None:
+    recover_interrupted_restore(root)
     recover_interrupted_update(root)
     storage = read_storage_state(root)
     if storage.get("phase") in {"preparing", "migrating"}:
@@ -1294,7 +1465,8 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
     while True:
         connection, _ = server.accept()
         with connection:
-            storage_worker = None
+            worker = None
+            command = None
             try:
                 raw = connection.recv(65536).decode().strip()
                 payload = json.loads(raw) if raw.startswith("{") else {"operation": raw}
@@ -1313,7 +1485,7 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                 elif command == "storage.status":
                     response = {"ok": True, "status": appliance_status(root)}
                 elif command == "storage.setup":
-                    status, storage_worker = schedule_storage_setup(
+                    status, worker = schedule_storage_setup(
                         root, payload.get("deviceId", ""), payload.get("filesystemUuid"),
                         payload.get("confirmation", ""))
                     response = {"ok": True, "status": status}
@@ -1340,6 +1512,11 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                 elif command == "printer.select":
                     with LifecycleLock(root):
                         response = {"ok": True, "status": printer_selection("select", payload.get("printerId", ""))}
+                elif command == "restore.status":
+                    response = {"ok": True, "status": restore_status(root)}
+                elif command == "restore.start":
+                    status, worker = schedule_restore(root, payload)
+                    response = {"ok": True, "status": status}
                 elif command == "backup.schedule":
                     response = {"ok": True, "status": backup_schedule_status(root)}
                 elif command == "backup.schedule.set":
@@ -1360,8 +1537,8 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
             try:
                 send_response(connection, response)
             finally:
-                if storage_worker is not None:
-                    storage_worker.start()
+                if worker is not None:
+                    worker.start()
 
 
 def load_images(root: Path) -> None:
@@ -1421,6 +1598,12 @@ def main() -> int:
             initialize(args.root, args.hostname, args.image_version, args.build_date)
         elif args.command == "validate-storage":
             validate_storage(args.root)
+            # The controller starts before the appliance and repairs an interrupted switch.
+            deadline = time.monotonic() + 180
+            while restore_state(args.root)["phase"] in RESTORE_ACTIVE:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Appliance restore recovery must finish before starting")
+                time.sleep(2)
         elif args.command == "load-images":
             load_images(args.root)
         elif args.command == "update":

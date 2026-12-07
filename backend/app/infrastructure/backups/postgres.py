@@ -72,7 +72,14 @@ class PostgresBackup:
             ]
         )
 
+    def database_size(self) -> int:
+        return self._scalar("SELECT pg_database_size(current_database())")
+
     def _assert_empty_database(self) -> None:
+        if self._scalar("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"):
+            raise BackupError("Restore target is not empty; use a newly created database")
+
+    def _scalar(self, sql: str) -> int:
         connection, environment = self._connection_args()
         try:
             result = subprocess.run(
@@ -82,14 +89,13 @@ class PostgresBackup:
                     "--tuples-only",
                     "--no-align",
                     "--command",
-                    "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'",
+                    sql,
                 ],
                 check=True,
                 capture_output=True,
                 text=True,
                 env=environment,
             )
-        except (FileNotFoundError, subprocess.CalledProcessError) as error:
-            raise BackupError("Could not verify that the restore database is empty") from error
-        if result.stdout.strip() != "0":
-            raise BackupError("Restore target is not empty; use a newly created database")
+            return int(result.stdout.strip())
+        except (FileNotFoundError, subprocess.CalledProcessError, ValueError) as error:
+            raise BackupError("Could not query PostgreSQL backup database") from error
