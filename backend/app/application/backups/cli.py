@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 from importlib.metadata import PackageNotFoundError, version
@@ -13,11 +14,13 @@ from pathlib import Path
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import select
+from sqlalchemy.engine import make_url
 
 from app.application.backups.artifact import create_artifact, verify_artifact
 from app.application.backups.errors import BackupError
 from app.application.backups.media import SelectedMediaRepository
 from app.application.backups.models import ARTIFACT_SUFFIX, SCHEDULED_BACKUP_PREFIX
+from app.application.backups.restore import RestoreReceipts
 from app.application.backups.service import BackupService, read_manifest
 from app.application.system.status import ensure_operation_space
 from app.core.config import get_settings
@@ -26,7 +29,7 @@ from app.infrastructure.backups import DropboxBackupProvider, LocalBackupProvide
 from app.infrastructure.backups.dropbox_credentials import DropboxCredentialStore
 from app.infrastructure.backups.local_config import LocalDestinationStore
 from app.models.core import Container, Item, Workspace
-from app.services.image_storage import get_image_storage
+from app.services.image_storage import LocalImageStorage, get_image_storage
 
 logger = logging.getLogger("wherehouse.backup")
 
@@ -96,15 +99,19 @@ def create_snapshot(settings, *, scheduled: bool = False) -> Path:
     ensure_operation_space(Path(settings.backup_staging_dir), 512 * 1024 * 1024)
     keys, workspace_metadata = asyncio.run(backup_metadata())
     media = SelectedMediaRepository(get_image_storage(), keys)
-    return create_artifact(
+    database = PostgresBackup(settings.database_url)
+    artifact = create_artifact(
         Path(settings.backup_staging_dir),
-        PostgresBackup(settings.database_url),
+        database,
         media,
         schema_revision(),
         application_version(),
         workspace_metadata,
         scheduled=scheduled,
     )
+    if settings.storage_management_enabled:
+        RestoreReceipts(Path(settings.appliance_data_dir) / "config").record(artifact, database.database_size())
+    return artifact
 
 
 def prune_verified_backups(service: BackupService, key: str, ledger: Path) -> None:
@@ -183,6 +190,10 @@ def parser() -> argparse.ArgumentParser:
     restore = commands.add_parser("restore", help="restore into an empty database")
     restore.add_argument("artifact", type=Path)
     restore.add_argument("--confirm", required=True, metavar="RESTORE_BACKUP_ID")
+    stage = commands.add_parser("stage-restore", help="prepare an appliance restore candidate")
+    stage.add_argument("operation_id")
+    stage.add_argument("provider", choices=("local", "dropbox"))
+    stage.add_argument("key")
     commands.add_parser("destinations", help="show configured destinations and health")
     configure = commands.add_parser("configure-local", help="configure local or mounted storage")
     configure.add_argument("path", type=Path)
@@ -251,6 +262,29 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "inspect":
             print(json.dumps(read_manifest(args.artifact), indent=2, sort_keys=True))
+            return 0
+        if args.command == "stage-restore":
+            if not settings.storage_management_enabled or not re.fullmatch(r"[0-9a-f]{32}", args.operation_id):
+                raise BackupError("Invalid appliance restore operation")
+            work = Path(settings.appliance_data_dir) / "restore-work" / args.operation_id
+            revision = schema_revision()
+            receipt = RestoreReceipts(Path(settings.appliance_data_dir) / "config")
+            archive = work / "snapshot.whbackup"
+            try:
+                backup_id = receipt.retrieve(provider_from_settings(args.provider), args.key, archive, revision)
+                if verify_artifact(archive).backup_id != backup_id:
+                    raise BackupError("The archive does not match the selected backup")
+                url = make_url(settings.database_url).set(database=f"wherehouse_restore_{args.operation_id}")
+                storage = LocalImageStorage(str(work / "candidate-media"))
+                media = SelectedMediaRepository(storage, [])
+                if any(storage.root.iterdir()):
+                    raise BackupError("Restore staging media must be empty")
+                BackupService.restore(
+                    archive, PostgresBackup(url.render_as_string(hide_password=False)), media,
+                    revision, confirmed=True, scratch=work,
+                )
+            finally:
+                archive.unlink(missing_ok=True)
             return 0
         if args.command == "restore":
             verified = verify_artifact(args.artifact)

@@ -60,6 +60,7 @@ import { message } from "../../shared/utils/errors";
 import type { SettingsSection } from "../../shared/utils/navigation";
 
 import { ExternalDriveSetup, useExternalDriveSetup } from "../storage/ExternalDriveSetup";
+import { BackupRestoreCard } from "./BackupRestoreCard";
 import { BackupScheduleCard } from "./BackupScheduleCard";
 import { DropboxConnectDialog } from "./DropboxConnectDialog";
 import { PrinterSettings } from "./PrinterSettings";
@@ -440,14 +441,8 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
         onConfirm={disconnect} open={confirmingDisconnect} title="Remove Dropbox connection?" />
       {isOwner && status ? <BackupScheduleCard token={token}
         dropboxConnected={status.destinations.some(destination => destination.provider === "dropbox" && destination.state === "connected")} /> : null}
-      <div className="settings-card backup-restore-card">
-        <h3>Restore</h3>
-        <p className="muted">
-          Restore remains an administrator operation because it replaces an
-          empty server database and media destination. Use the documented CLI
-          confirmation workflow.
-        </p>
-      </div>
+      {isOwner && status ? <BackupRestoreCard token={token}
+        dropboxConnected={status.destinations.some(destination => destination.provider === "dropbox" && destination.state === "connected")} /> : null}
     </>
   );
 }

@@ -15,8 +15,8 @@ class RecordingDropbox(DropboxBackupProvider):
         super().__init__("app-key", "refresh-token", folder="/WhereHouse/Backups")
         self.calls: list[tuple[str, bytes, dict[str, str], bool]] = []
 
-    def _request(self, url, data=b"", headers=None, authenticated=True, raw=False):
-        self.calls.append((url, data, headers or {}, raw))
+    def _request(self, url, data=b"", headers=None, authenticated=True, download=None):
+        self.calls.append((url, data, headers or {}, download is not None))
         if url.endswith("/files/upload"):
             return {
                 "name": "one.whbackup",
@@ -37,7 +37,8 @@ class RecordingDropbox(DropboxBackupProvider):
                 "has_more": False,
             }
         if url.endswith("/files/download"):
-            return b"content"
+            download.write(b"content")
+            return None
         return {}
 
 
@@ -64,7 +65,7 @@ def test_dropbox_refresh_token_request_does_not_expose_token_in_url() -> None:
     provider = DropboxBackupProvider("app-key", "refresh-token", "app-secret")
     captured = {}
 
-    def request_token(url, data=b"", headers=None, authenticated=True, raw=False):
+    def request_token(url, data=b"", headers=None, authenticated=True, download=None):
         captured.update(url=url, data=data, headers=headers, authenticated=authenticated)
         return {"access_token": "short-lived"}
 

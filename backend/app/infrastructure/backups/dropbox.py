@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 from urllib import error, parse, request
 
 from app.application.backups.errors import BackupProviderError
@@ -59,7 +61,7 @@ class DropboxBackupProvider:
         data: bytes = b"",
         headers: dict[str, str] | None = None,
         authenticated: bool = True,
-        raw: bool = False,
+        download: BinaryIO | None = None,
     ):
         headers = dict(headers or {})
         if authenticated:
@@ -68,8 +70,10 @@ class DropboxBackupProvider:
             with request.urlopen(
                 request.Request(url, data=data, headers=headers), timeout=self.timeout
             ) as response:
-                payload = response.read()
-                return payload if raw else json.loads(payload or b"{}")
+                if download is not None:
+                    shutil.copyfileobj(response, download, length=self.CHUNK_SIZE)
+                    return None
+                return json.loads(response.read() or b"{}")
         except error.HTTPError as exc:
             category = {
                 401: "Dropbox authorization was rejected; reconnect Dropbox",
@@ -185,12 +189,12 @@ class DropboxBackupProvider:
         temporary = destination.with_name(f".{destination.name}.incomplete")
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:
-            content = self._request(
-                f"{self.CONTENT}/files/download",
-                headers={"Dropbox-API-Arg": json.dumps({"path": self._remote_path(key)})},
-                raw=True,
-            )
-            temporary.write_bytes(content)
+            with temporary.open("wb") as stream:
+                self._request(
+                    f"{self.CONTENT}/files/download",
+                    headers={"Dropbox-API-Arg": json.dumps({"path": self._remote_path(key)})},
+                    download=stream,
+                )
             temporary.replace(destination)
             return destination
         finally:

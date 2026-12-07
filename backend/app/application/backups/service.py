@@ -70,6 +70,8 @@ class BackupService:
         media: MediaRepository,
         expected_schema_revision: str,
         confirmed: bool,
+        *,
+        scratch: Path | None = None,
     ) -> VerifiedBackup:
         if not confirmed:
             raise RestoreSafetyError("Restore requires explicit confirmation")
@@ -78,7 +80,7 @@ class BackupService:
             raise RestoreSafetyError(
                 f"Backup schema {verified.schema_revision} is incompatible with required schema {expected_schema_revision}"
             )
-        with tempfile.TemporaryDirectory(prefix="wherehouse-restore-") as raw_workspace:
+        with tempfile.TemporaryDirectory(prefix="wherehouse-restore-", dir=scratch) as raw_workspace:
             workspace = Path(raw_workspace) / "contents"
             manifest = extract_verified(artifact, workspace)
             staged_media = Path(raw_workspace) / "media"

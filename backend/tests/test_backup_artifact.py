@@ -149,3 +149,35 @@ def test_database_failure_leaves_no_artifact(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="pg_dump failed"):
         create_artifact(tmp_path, FailedDatabase(), FakeMedia(), "0012", "0.0.1")
     assert not list(tmp_path.iterdir())
+
+
+def test_restore_options_require_a_receipt_for_this_appliance_and_schema(tmp_path: Path) -> None:
+    from app.application.backups.restore import RestoreReceipts
+    from app.infrastructure.backups import LocalBackupProvider
+
+    artifact = create_artifact(tmp_path, FakeDatabase(), FakeMedia(), "0013", "dev")
+    provider = LocalBackupProvider(tmp_path)
+    receipts = RestoreReceipts(tmp_path / "config")
+    assert receipts.list(provider, "0013") == []
+
+    receipts.record(artifact, database_bytes=1024)
+    assert receipts.list(provider, "0012") == []
+    assert [option["key"] for option in receipts.list(provider, "0013")] == [artifact.name]
+    expected = verify_artifact(artifact).backup_id
+    assert receipts.retrieve(provider, artifact.name, tmp_path / "download.whbackup", "0013") == expected
+
+    original = artifact.read_bytes()
+    artifact.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    with pytest.raises(RestoreSafetyError, match="does not match"):
+        receipts.retrieve(provider, artifact.name, tmp_path / "download.whbackup", "0013")
+
+
+def test_restore_cannot_retrieve_backup_from_another_appliance(tmp_path: Path) -> None:
+    from app.application.backups.restore import RestoreReceipts
+    from app.infrastructure.backups import LocalBackupProvider
+
+    artifact = create_artifact(tmp_path, FakeDatabase(), FakeMedia(), "0013", "dev")
+    with pytest.raises(RestoreSafetyError, match="no compatible receipt"):
+        RestoreReceipts(tmp_path / "config").retrieve(
+            LocalBackupProvider(tmp_path), artifact.name, tmp_path / "download.whbackup", "0013",
+        )
