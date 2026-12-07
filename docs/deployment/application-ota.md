@@ -6,7 +6,9 @@ Production releases are immutable GitHub Release assets built by
 `.github/workflows/application-release.yml` from a `vX.Y.Z` tag. The protected
 `appliance-release` GitHub environment must contain `WHEREHOUSE_RELEASE_SIGNING_KEY_PEM`. GitHub's
 hosted Ubuntu 24.04 ARM64 runner checks out the immutable tag, runs the release tests, and builds the
-native ARM64 runtime; publishing requires no Raspberry Pi or self-hosted Actions runner. The workflow
+native ARM64 runtime. Before signing, the builder imports the API entry point inside the built
+image to catch startup errors with its packaged interpreter and dependencies. Publishing requires
+no Raspberry Pi or self-hosted Actions runner. The workflow
 fails clearly when the secret is absent, materializes it only in runner temporary storage with
 owner-only permissions for the build, removes it afterward, signs the manifest, derives the public
 key, and verifies the signature before publishing.
