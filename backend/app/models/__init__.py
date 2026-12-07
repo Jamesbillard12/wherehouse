@@ -32,6 +32,7 @@ from app.models.core import (
     WorkspaceType,
     Zone,
 )
+from app.models.transfers import InventoryTransfer
 
 __all__ = [
     "AppInstance",
@@ -52,6 +53,7 @@ __all__ = [
     "IdentifierStatus",
     "IdentifierTargetType",
     "InstanceType",
+    "InventoryTransfer",
     "Item",
     "ItemIdentifierType",
     "ItemPlacement",
