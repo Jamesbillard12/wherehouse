@@ -21,6 +21,8 @@ validation complete.
   parent/child relationships, capacity state, contents, and readable paths.
 - Items: create, edit, archive, photograph, quantify, place, move, and display a resolved path such
   as `Garage > North Wall > Shelving Unit > Yellow Bin`.
+- Inventory transfers: prepare a group move between workspace locations, complete it atomically or
+  cancel it, and review who moved what and when.
 - Mobile-first entry: camera/library photos, quantity, recent/location selection, scan-first entry,
   add-another, and supported optimistic/offline behavior. Mobile is a primary client, not a viewer.
 - Search: useful partial matching across name and available descriptive metadata, with a clear

@@ -18,6 +18,7 @@ separate claims. Unknown physical/operational results remain unvalidated, not im
 | Item create/edit/archive, quantity, metadata | Implemented but needs hardening | End-to-end web/mobile parity and realistic-volume testing |
 | Item/container images | Implemented but needs hardening | Media lifecycle, backup, failure and client coverage |
 | Placement/movement/resolved paths | Implemented but needs validation | Create/update placement is transactional; canonical paths now come from the application layer; full-client physical validation remains |
+| Inventory transfers | Ready for validation | Workspace-scoped web transfer workflow, atomic placement and history; physical appliance verification remains |
 | Search | Ready for validation | Canonical server search, metadata/direct-location matching, resolved paths, and client UX are implemented; realistic-volume and physical mobile validation remain |
 | QR generate/display/print/scan | Ready for physical validation | Opaque versioned generation, web label UI, print isolation, payload rejection, and scan deduplication are implemented; printer and physical iOS/Android evidence remain |
 | NFC read/write/verify/empty registration | Ready for physical validation | Write/read-back-before-activation and blank-tag flow are implemented; native iOS/Android evidence remains |
