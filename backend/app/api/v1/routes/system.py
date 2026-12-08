@@ -144,6 +144,39 @@ class UpdatePolicyRequest(BaseModel):
     policy: str = Field(pattern="^(off|security|all)$")
 
 
+class PostgresUpdateRequest(BaseModel):
+    version: str = Field(pattern=r"^17\.(0|[1-9][0-9]{0,3})$")
+
+
+async def require_postgres_update_owner(principal: PrincipalDep, session: SessionDep) -> None:
+    if principal.method != "user_session":
+        raise HTTPException(status_code=403, detail="An instance owner must sign in to manage PostgreSQL updates")
+    await require_instance_owner(principal, session)
+
+
+@router.get("/system/postgresql-update")
+async def postgres_update_status(principal: PrincipalDep, session: SessionDep) -> dict:
+    await require_postgres_update_owner(principal, session)
+    try:
+        return await appliance_request("postgresql.status")
+    except HTTPException as exc:
+        if exc.status_code == 422 and exc.detail == "Unsupported operation":
+            return {"phase": "unsupported", "message": "Restart the Pi to load the latest appliance controller."}
+        raise
+
+
+@router.post("/system/postgresql-update/check", status_code=202)
+async def check_postgres_update(principal: PrincipalDep, session: SessionDep) -> dict:
+    await require_postgres_update_owner(principal, session)
+    return await appliance_request("postgresql.check")
+
+
+@router.post("/system/postgresql-update/install", status_code=202)
+async def install_postgres_update(body: PostgresUpdateRequest, principal: PrincipalDep, session: SessionDep) -> dict:
+    await require_postgres_update_owner(principal, session)
+    return await appliance_request("postgresql.install", {"version": body.version})
+
+
 @router.get("/system/update")
 async def update_status(principal: PrincipalDep) -> dict:
     try:

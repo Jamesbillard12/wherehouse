@@ -116,9 +116,8 @@ backup configuration, and Dropbox credentials remain in persistent appliance/sys
 not update Raspberry Pi OS, kernel, firmware, bootloader, Docker/runtime, or the SD-card image.
 
 The backend container installs from the same locked Python dependencies tested in CI.
-PostgreSQL minor releases and Debian security packages require separate appliance
-maintenance. Back up before updating the database image and check the PostgreSQL
-release notes for any post-update steps.
+PostgreSQL minor releases use the separate [database maintenance workflow](postgresql-ota.md).
+Debian and Pi OS security packages remain a separate maintenance task.
 
 ## Physical acceptance (required)
 

@@ -1,0 +1,79 @@
+name: Package appliance PostgreSQL update
+
+on:
+  workflow_dispatch:
+    inputs:
+      minimum_version:
+        description: Oldest installed PostgreSQL minor version eligible for this package
+        required: true
+        default: "17.11"
+      version:
+        description: Target PostgreSQL minor version
+        required: true
+        default: "17.12"
+      digest:
+        description: Immutable Docker Official Image digest for the Debian Bookworm tag
+        required: true
+        default: "sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7"
+      publish:
+        description: Publish to the stable PostgreSQL feed after packaging
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: postgresql-release
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    environment: appliance-release
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the appliance controller
+        run: python3 -m unittest discover -s deploy/raspberry-pi/tests
+      - name: Build and verify the signed ARM64 package
+        env:
+          MINIMUM_VERSION: ${{ inputs.minimum_version }}
+          POSTGRES_VERSION: ${{ inputs.version }}
+          POSTGRES_DIGEST: ${{ inputs.digest }}
+          RELEASE_SIGNING_KEY_PEM: ${{ secrets.WHEREHOUSE_RELEASE_SIGNING_KEY_PEM }}
+          RELEASE_PUBLIC_KEY_PEM: ${{ secrets.WHEREHOUSE_RELEASE_PUBLIC_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keys=$(mktemp -d)
+          trap 'rm -rf -- "$keys"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY_PEM" > "$keys/private.pem"
+          printf '%s\n' "$RELEASE_PUBLIC_KEY_PEM" > "$keys/public.pem"
+          python3 deploy/raspberry-pi/release/build_postgres_release.py \
+            --minimum-version "$MINIMUM_VERSION" --version "$POSTGRES_VERSION" --digest "$POSTGRES_DIGEST" \
+            --signing-key "$keys/private.pem" --public-key "$keys/public.pem" --output dist/postgresql
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wherehouse-postgresql-${{ inputs.version }}-arm64
+          path: dist/postgresql/
+          if-no-files-found: error
+      - name: Publish PostgreSQL stable assets
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=postgresql-stable
+          packages=(dist/postgresql/wherehouse-postgresql-*.tar)
+          test "${#packages[@]}" -eq 1
+          package="${packages[0]}"
+          test -f "$package"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" dist/postgresql/* --target "$GITHUB_SHA" \
+              --prerelease --latest=false --title "WhereHouse PostgreSQL maintenance"
+          else
+            if ! gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx -- "${package##*/}"; then
+              gh release upload "$tag" "$package"
+            fi
+            gh release upload "$tag" --clobber dist/postgresql/postgresql.json dist/postgresql/postgresql.json.sig
+          fi
