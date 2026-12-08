@@ -85,6 +85,38 @@ class PostgresUpdateTests(unittest.TestCase):
         self.assertEqual("verified.whbackup", state["backupKey"])
         self.assertEqual([CANDIDATE, PREVIOUS], events[-2:])
 
+    def test_readiness_retries_connection_reset_and_waits_for_expected_database_schema(self):
+        checks = []
+
+        def urlopen(url, timeout):
+            self.assertGreater(timeout, 0)
+            checks.append(url)
+            if len(checks) == 1:
+                raise ConnectionResetError("API listener restarted")
+            payload = {"ready": True, "schema_version": "previous"}
+            if checks.count(url) > 1:
+                payload["schema_version"] = "expected"
+            response = io.BytesIO(json.dumps(payload).encode())
+            response.status = 200
+            return response
+
+        with patch.object(ops.request, "urlopen", side_effect=urlopen), patch.object(
+            ops.time, "sleep"
+        ) as sleep:
+            ops.verify_http_services(database_schema="expected")
+
+        self.assertEqual(2, sleep.call_count)
+        self.assertEqual(2, checks.count("http://127.0.0.1/api/v1/system/status"))
+
+    def test_readiness_fails_when_expected_database_schema_never_appears(self):
+        with patch.object(ops.request, "urlopen") as urlopen, patch.object(
+            ops, "postgres_api_schema", return_value="previous"
+        ), patch.object(ops.time, "monotonic", side_effect=[0, 1, 60]), patch.object(ops.time, "sleep"):
+            urlopen.return_value.__enter__.return_value.status = 200
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                ops.verify_http_services(database_schema="expected")
+        self.assertIn("schema changed", str(failure.exception.__cause__))
+
     def test_new_catalogue_requires_confirmation_of_new_version(self):
         state, events = self.run_update(manifest=MANIFEST | {"version": "17.13"})
         self.assertEqual("failed", state["phase"])

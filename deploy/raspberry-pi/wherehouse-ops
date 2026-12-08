@@ -22,6 +22,7 @@ import time
 import uuid
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 from pathlib import Path
 from typing import Optional
 from urllib import error, parse, request
@@ -879,7 +880,7 @@ def compose_command(root: Path) -> list[str]:
     ]
 
 
-def verify_http_services() -> None:
+def verify_http_services(*, database_schema: str | None = None) -> None:
     urls = ("http://127.0.0.1/api/v1/health", "http://127.0.0.1/")
     deadline = time.monotonic() + 60
     last_error: Exception | None = None
@@ -889,8 +890,10 @@ def verify_http_services() -> None:
                 with request.urlopen(url, timeout=5) as response:
                     if response.status >= 400:
                         raise RuntimeError("Updated service health check failed")
+            if database_schema is not None and postgres_api_schema() != database_schema:
+                raise RuntimeError("The installed database schema changed unexpectedly")
             return
-        except (error.HTTPError, error.URLError, TimeoutError, RuntimeError) as exc:
+        except (OSError, HTTPException, RuntimeError, ValueError) as exc:
             last_error = exc
             time.sleep(2)
     raise subprocess.CalledProcessError(1, ["health-check", *urls]) from last_error
@@ -1602,10 +1605,9 @@ def start_postgres_image(root: Path, image: str, version: str, schema: str) -> N
     compose(root, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90", "postgres")
     if postgres_version(root) != version or postgres_container_image(root) != image:
         raise RuntimeError("PostgreSQL did not start with the expected image and version")
-    compose(root, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "api", "web")
-    verify_http_services()
-    if postgres_api_schema() != schema:
-        raise RuntimeError("The installed database schema changed unexpectedly")
+    compose(root, "up", "-d", "--no-deps", "--no-build", "--pull", "never",
+            "--wait", "--wait-timeout", "120", "api", "web")
+    verify_http_services(database_schema=schema)
 
 
 def rollback_postgres(root: Path, state: dict) -> None:
