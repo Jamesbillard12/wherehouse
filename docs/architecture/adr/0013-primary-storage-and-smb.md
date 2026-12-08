@@ -32,6 +32,11 @@ excluded. Internal-SD NAS is deliberately unsupported in MVP to avoid silently c
 disk. Missing or wrong external storage fails closed: WhereHouse and Samba do not initialize fallback
 data or expose a fake share.
 
+The `shares` parent is owned by root and assigned to the SMB account's primary group with mode
+`0710`. The group can traverse the parent to reach `Shared`. Provisioning verifies that the SMB
+account can read and write `Shared` before enabling Samba. On startup the appliance updater applies
+the same repair to existing enabled shares without changing Samba credentials or existing files.
+
 Primary storage and backup destinations remain separate. A backup on the same physical disk is not
 protection from disk failure, and live PostgreSQL files are never placed in a sync/share directory.
 
