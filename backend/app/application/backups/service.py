@@ -5,8 +5,17 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from app.application.backups.artifact import DATABASE_NAME, extract_verified, verify_artifact
-from app.application.backups.errors import BackupIntegrityError, RestoreSafetyError
+from app.application.backups.artifact import (
+    DATABASE_NAME,
+    extract_verified,
+    sha256_file,
+    verify_artifact,
+)
+from app.application.backups.errors import (
+    BackupIntegrityError,
+    BackupProviderError,
+    RestoreSafetyError,
+)
 from app.application.backups.models import SCHEDULED_BACKUP_PREFIX, StoredBackup, VerifiedBackup
 from app.application.backups.ports import BackupProvider, DatabaseBackup, MediaRepository
 
@@ -42,11 +51,20 @@ class BackupService:
     def store_scheduled(self, artifact: Path) -> StoredBackup:
         if not artifact.name.startswith(SCHEDULED_BACKUP_PREFIX):
             raise ValueError("Expected a scheduled backup")
+        return self.store_verified(artifact)
+
+    def store_verified(self, artifact: Path) -> StoredBackup:
         expected = verify_artifact(artifact)
+        checksum = sha256_file(artifact)
+        required = artifact.stat().st_size + 512 * 1024**2
+        if shutil.disk_usage(artifact.parent).free < required:
+            raise BackupProviderError("Free up primary storage before verifying a backup copy.")
         stored = self.provider.store(artifact, artifact.name)
-        with tempfile.TemporaryDirectory(prefix="wherehouse-check-backup-") as directory:
+        if shutil.disk_usage(artifact.parent).free < required:
+            raise BackupProviderError("The backup was stored, but there is too little free space to verify it.")
+        with tempfile.TemporaryDirectory(prefix="wherehouse-check-backup-", dir=artifact.parent) as directory:
             restored = self.retrieve(stored.key, Path(directory) / artifact.name)
-            if restored.backup_id != expected.backup_id:
+            if restored.backup_id != expected.backup_id or sha256_file(restored.artifact) != checksum:
                 raise BackupIntegrityError("The backup destination returned a different archive")
         return stored
 

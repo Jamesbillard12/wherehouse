@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -38,7 +39,7 @@ from app.infrastructure.backups.dropbox_credentials import DropboxCredentialStor
 from app.infrastructure.backups.local_config import LocalDestinationStore
 from app.infrastructure.backups.lock import appliance_backup_lock
 from app.models import WorkspaceMembership, WorkspaceRole
-from app.schemas.backups import BackupStatusRead
+from app.schemas.backups import BackupHistoryEntry, BackupStatusRead
 from app.services.image_storage import get_image_storage
 
 router = APIRouter()
@@ -168,7 +169,7 @@ async def run_remote_backup(
                 receipts = RestoreReceipts(Path(settings.appliance_data_dir) / "config")
                 database_bytes = await asyncio.to_thread(database.database_size)
                 await asyncio.to_thread(receipts.record, artifact, database_bytes)
-            stored = await asyncio.to_thread(BackupService(provider).store, artifact)
+            stored = await asyncio.to_thread(BackupService(provider).store_verified, artifact)
             return {"key": stored.key, "size": stored.size}
     except BlockingIOError as error:
         raise HTTPException(status_code=409, detail="A backup is already running") from error
@@ -181,6 +182,23 @@ class RestoreRequest(BaseModel):
     key: str = Field(pattern=f"^{BACKUP_KEY_PATTERN}$")
     confirmation: str = Field(max_length=32)
     operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+@router.get("/backups/history")
+async def backup_history(
+    provider: Literal["local", "dropbox"], principal: PrincipalDep, session: SessionDep,
+) -> list[BackupHistoryEntry]:
+    if principal.method != "user_session":
+        raise HTTPException(status_code=403, detail="Sign in as an instance owner to read backup history")
+    await require_instance_owner(principal, session)
+    try:
+        stored = await asyncio.to_thread(lambda: BackupService(provider_from_settings(provider)).list())
+    except (BackupError, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Could not read backup history from this destination") from exc
+    return [
+        BackupHistoryEntry(key=entry.key, stored_at=entry.modified_at, size=entry.size)
+        for entry in stored if re.fullmatch(BACKUP_KEY_PATTERN, entry.key)
+    ][:30]
 
 
 async def restore_access(principal: PrincipalDep, session: SessionDep) -> ApplianceUpdateClient:

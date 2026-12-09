@@ -56,6 +56,11 @@ partitions on the same physical disk.
 Keep an independent copy on Dropbox or a physically separate backup disk. For a replacement appliance,
 use the [clean restore procedure](backup-and-restore.md#clean-restore). Current portable artifacts
 exclude secrets and SMB files. The Settings restore on an existing Pi uses locally recorded receipts.
+For browser recovery after the primary disk and receipt are lost, establish a trust anchor that
+survives independently of the failed disk. Keep the existing same-appliance restore receipt check.
+Validate a replacement against a clean database and media target before activating it. Any optional
+appliance configuration or SMB archive needs its own versioned scope and must exclude reusable
+credentials by default.
 
 ## Physical validation checklist
 

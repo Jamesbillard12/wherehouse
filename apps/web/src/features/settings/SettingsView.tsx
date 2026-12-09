@@ -61,6 +61,7 @@ import type { SettingsSection } from "../../shared/utils/navigation";
 
 import { ExternalDriveSetup, useExternalDriveSetup } from "../storage/ExternalDriveSetup";
 import { BackupRestoreCard } from "./BackupRestoreCard";
+import { BackupHistoryCard } from "./BackupHistoryCard";
 import { BackupScheduleCard } from "./BackupScheduleCard";
 import { DropboxConnectDialog } from "./DropboxConnectDialog";
 import { NasQuotaSettings } from "./NasQuotaSettings";
@@ -456,6 +457,9 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
         onConfirm={disconnect} open={confirmingDisconnect} title="Remove Dropbox connection?" />
       {isOwner && status ? <BackupScheduleCard token={token}
         dropboxConnected={status.destinations.some(destination => destination.provider === "dropbox" && destination.state === "connected")} /> : null}
+      {isOwner && status ? <BackupHistoryCard token={token} sources={status.destinations.flatMap(destination =>
+        destination.configured && (destination.provider === "local" || destination.provider === "dropbox") ? [destination.provider] : []
+      )} /> : null}
       {isOwner && status ? <BackupRestoreCard token={token}
         dropboxConnected={status.destinations.some(destination => destination.provider === "dropbox" && destination.state === "connected")} /> : null}
     </>

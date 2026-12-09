@@ -73,6 +73,10 @@ friendly local/external-storage health without exposing absolute paths. Web can 
 disconnect, and run Dropbox backup. Mobile presents status and last success only. Local destination
 configuration and raw-path health remain CLI-only.
 
+The web **Back up now** action verifies a readback from Dropbox before reporting success. Keep enough
+primary storage for the snapshot and a verification copy. **Backup history** lists recent stored
+files by destination. For restore eligibility, use the separate restore workflow.
+
 ## Scheduled backups
 
 In **Settings → Backup & Restore → Backup schedule**, an appliance owner can choose Daily,

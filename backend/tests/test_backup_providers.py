@@ -53,10 +53,20 @@ def test_portable_artifact_round_trips_through_local_provider(tmp_path: Path) ->
     artifact = create_artifact(staging, Database(), Media(), "0012", "0.0.1")  # type: ignore[arg-type]
     service = BackupService(LocalBackupProvider(destination))
 
-    stored = service.store(artifact)
+    stored = service.store_verified(artifact)
     verified = service.retrieve(stored.key, tmp_path / "retrieved.whbackup")
 
     assert verified.media_count == 1
+    assert artifact.is_file()
+
+    class CorruptDestination(LocalBackupProvider):
+        def retrieve(self, key: str, destination: Path) -> Path:
+            result = super().retrieve(key, destination)
+            result.write_bytes(b"invalid backup")
+            return result
+
+    with pytest.raises(BackupError):
+        BackupService(CorruptDestination(destination)).store_verified(artifact)
     assert artifact.is_file()
 
 

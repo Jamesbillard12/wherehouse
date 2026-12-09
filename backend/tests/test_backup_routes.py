@@ -110,14 +110,34 @@ async def test_web_backup_uses_appliance_version_without_package_metadata(monkey
     artifact = Mock()
     monkeypatch.setattr(backups, "create_artifact", artifact)
     service = Mock()
-    service.return_value.store.return_value = SimpleNamespace(key="test.whbackup", size=100)
+    service.return_value.store_verified.return_value = SimpleNamespace(key="test.whbackup", size=100)
     monkeypatch.setattr(backups, "BackupService", service)
 
     result = await backups.run_remote_backup("dropbox", principal(), OwnerSession())
 
     assert result == {"key": "test.whbackup", "size": 100}
     assert artifact.call_args.args[4] == "0.1.11"
-    service.return_value.store.assert_called_once_with(artifact.return_value)
+    service.return_value.store_verified.assert_called_once_with(artifact.return_value)
+
+
+@pytest.mark.asyncio
+async def test_backup_history_is_owner_only_and_filters_nonbackup_names(monkeypatch):
+    service = Mock()
+    key = "wherehouse-scheduled-20261209T133000Z-a1b2c3d4.whbackup"
+    service.return_value.list.return_value = [
+        SimpleNamespace(key=key, modified_at=None, size=1234),
+        SimpleNamespace(key="unrelated file.whbackup", modified_at=None, size=10),
+    ]
+    monkeypatch.setattr(backups, "BackupService", service)
+    monkeypatch.setattr(backups, "provider_from_settings", Mock())
+    device = Principal(user=principal().user, method="device")
+    with pytest.raises(Exception) as failure:
+        await backups.backup_history("local", device, OwnerSession())
+    assert failure.value.status_code == 403
+    service.assert_not_called()
+
+    history = await backups.backup_history("local", principal(), OwnerSession())
+    assert [entry.model_dump() for entry in history] == [{"key": key, "stored_at": None, "size": 1234}]
 
 
 @pytest.mark.asyncio
