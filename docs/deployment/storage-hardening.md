@@ -24,6 +24,8 @@ kernel and tools. [ext4 feature documentation](https://www.kernel.org/doc/html/v
 and [tune2fs](https://man7.org/linux/man-pages/man8/tune2fs.8.html) describe the relevant filesystem features.
 
 A backup stored on the primary drive can recover a logical change but may disappear with that drive.
+Settings warns when a local backup shares the application filesystem. Two filesystems can still be
+partitions on the same physical disk.
 Keep an independent copy on Dropbox or a physically separate backup disk. For a replacement appliance,
 use the [clean restore procedure](backup-and-restore.md#clean-restore). Current portable artifacts
 exclude secrets and SMB files. The Settings restore on an existing Pi uses locally recorded receipts.

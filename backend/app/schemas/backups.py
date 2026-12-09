@@ -21,6 +21,7 @@ class BackupDestinationStatusRead(BaseModel):
     management: Literal["web", "cli"]
     message: str | None
     capacity: StorageCapacityRead | None = None
+    shares_primary_filesystem: bool | None = None
 
 
 class BackupStatusRead(BaseModel):

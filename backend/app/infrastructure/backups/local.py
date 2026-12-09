@@ -15,6 +15,14 @@ class LocalBackupProvider:
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser().resolve()
 
+    def uses_same_filesystem(self, path: Path) -> bool | None:
+        try:
+            if not self.root.is_dir() or not path.is_dir():
+                return None
+            return self.root.stat().st_dev == path.stat().st_dev
+        except OSError:
+            return None
+
     def storage_capacity(self) -> StorageCapacity | None:
         try:
             self._require_root()

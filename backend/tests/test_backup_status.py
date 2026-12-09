@@ -72,6 +72,30 @@ def test_configured_destination_without_backup_is_due() -> None:
     assert summarize([remote]).overall == "backup_due"
 
 
+def test_backup_on_primary_filesystem_does_not_count_as_disaster_recovery(tmp_path) -> None:
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    provider = LocalBackupProvider(destination)
+    assert provider.uses_same_filesystem(primary) is True
+    assert provider.uses_same_filesystem(tmp_path / "missing") is None
+
+    stored = StoredBackup("one.whbackup", 10, datetime(2026, 12, 9, tzinfo=UTC))
+    local = destination_status(
+        kind="local", provider_name="local", display_name="Local storage", management="cli",
+        configured=True, provider=Provider([stored]), shares_primary_filesystem=True,
+    )
+    remote = destination_status(
+        kind="remote", provider_name="dropbox", display_name="Dropbox", management="web",
+        configured=True, provider=Provider([stored]),
+    )
+    assert local.state == "connected"
+    assert summarize([local]).overall == "needs_attention"
+    assert summarize([local, remote]).overall == "protected"
+    assert BackupDestinationStatusRead.model_validate(local, from_attributes=True).shares_primary_filesystem is True
+
+
 
 def test_reports_capacity_from_the_configured_local_backup_path(monkeypatch, tmp_path) -> None:
     from types import SimpleNamespace

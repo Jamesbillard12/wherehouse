@@ -119,6 +119,10 @@ def current_status():
                 configured=local_path.expanduser().is_dir(),
                 provider=local,
                 capacity=local.storage_capacity(),
+                shares_primary_filesystem=(
+                    local.uses_same_filesystem(Path(settings.appliance_data_dir))
+                    if settings.storage_management_enabled else None
+                ),
             ),
         ]
     )

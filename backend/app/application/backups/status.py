@@ -24,6 +24,7 @@ class BackupDestinationStatus:
     management: Literal["web", "cli"]
     message: str | None = None
     capacity: StorageCapacity | None = None
+    shares_primary_filesystem: bool | None = None
 
     def public_dict(self) -> dict:
         return asdict(self)
@@ -45,6 +46,7 @@ def destination_status(
     configured: bool,
     provider: BackupProvider | None,
     capacity: StorageCapacity | None = None,
+    shares_primary_filesystem: bool | None = None,
 ) -> BackupDestinationStatus:
     if not configured or provider is None:
         return BackupDestinationStatus(
@@ -64,6 +66,7 @@ def destination_status(
             management,
             "The destination could not be reached or authorized.",
             capacity,
+            shares_primary_filesystem,
         )
     return BackupDestinationStatus(
         kind,
@@ -76,6 +79,7 @@ def destination_status(
         management,
         None if backups else "No successful backup recorded yet.",
         capacity,
+        shares_primary_filesystem,
     )
 
 
@@ -83,8 +87,10 @@ def summarize(destinations: list[BackupDestinationStatus]) -> BackupStatus:
     configured = [item for item in destinations if item.configured]
     if any(item.needs_attention for item in configured):
         overall = "needs_attention"
-    elif any(item.last_successful_backup_at for item in configured):
+    elif any(item.last_successful_backup_at and item.shares_primary_filesystem is not True for item in configured):
         overall = "protected"
+    elif any(item.last_successful_backup_at for item in configured):
+        overall = "needs_attention"
     elif configured:
         overall = "backup_due"
     else:

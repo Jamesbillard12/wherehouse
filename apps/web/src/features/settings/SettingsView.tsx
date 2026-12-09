@@ -523,6 +523,9 @@ export function BackupStatusPanel({
               <span>{formatStorageBytes(destination.capacity.free_bytes)} available</span>
             </div>
           ) : null}
+          {destination.shares_primary_filesystem ? <StatusMessage tone="warning">
+            These backups share the primary filesystem. Keep another copy on Dropbox or a separate physical drive.
+          </StatusMessage> : null}
           <p>
             {destination.last_successful_backup_at
               ? `Last successful backup: ${formatDate(destination.last_successful_backup_at)}`

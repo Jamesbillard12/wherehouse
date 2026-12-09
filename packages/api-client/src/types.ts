@@ -56,6 +56,7 @@ export type BackupDestinationStatus = {
   management: 'web' | 'cli'
   message: string | null
   capacity?: { total_bytes: number; used_bytes: number; free_bytes: number } | null
+  shares_primary_filesystem?: boolean | null
 }
 
 export type BackupStatus = {
