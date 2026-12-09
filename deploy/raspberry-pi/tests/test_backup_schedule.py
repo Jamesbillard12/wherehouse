@@ -30,6 +30,9 @@ class BackupScheduleTests(unittest.TestCase):
     def test_late_run_is_claimed_once_with_the_app_available_during_upload(self):
         settings = ops.save_backup_schedule(self.root, self.settings)
         self.assertIsNotNone(settings["nextRunAt"])
+        self.assertEqual(settings["retentionCount"], 7)
+        settings = ops.save_backup_schedule(self.root, {**self.settings, "retentionCount": 3})
+        self.assertEqual(settings["retentionCount"], 3)
         schedule = ops.read_backup_schedule(self.root)
         schedule["nextRunAt"] = "2020-01-01T02:00:00+00:00"
         ops.write_backup_schedule(self.root, schedule)
@@ -39,9 +42,11 @@ class BackupScheduleTests(unittest.TestCase):
             order.append(args[0])
 
         def worker(command):
-            order.append(command[-1] if command[-1] == "scheduled-snapshot" else command[-3])
             if command[-1] == "scheduled-snapshot":
+                order.append("scheduled-snapshot")
                 return {"key": "wherehouse-scheduled-test.whbackup"}
+            self.assertEqual(command[-5:], ["scheduled-publish", "wherehouse-scheduled-test.whbackup", "local", "--keep", "3"])
+            order.append("scheduled-publish")
             return {"local": {"verified": True, "message": None}}
 
         with patch.object(ops, "validate_storage"), patch.object(ops, "backup_api_ready", return_value=True),              patch.object(ops, "compose", side_effect=compose), patch.object(ops, "_json_command", side_effect=worker):
@@ -53,6 +58,12 @@ class BackupScheduleTests(unittest.TestCase):
         self.assertEqual(status["phase"], "idle")
         self.assertIsNotNone(status["results"]["local"]["lastSuccessfulAt"])
         self.assertGreater(status["nextRunAt"], status["lastRunAt"])
+        self.assertEqual(ops.save_backup_schedule(self.root, self.settings)["retentionCount"], 3)
+
+    def test_invalid_retention_is_rejected(self):
+        for value in (0, 31, "3", True, None):
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, "valid backup schedule"):
+                ops.save_backup_schedule(self.root, {**self.settings, "retentionCount": value})
 
     def test_changed_dropbox_connection_pauses_upload_until_explicitly_saved(self):
         settings = {**self.settings, "destinations": ["dropbox"]}

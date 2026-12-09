@@ -97,6 +97,14 @@ def test_scheduled_retention_keeps_seven_verified_and_leaves_manual_backups_alon
     assert provider.deleted == [keys[7]]
 
 
+def test_scheduled_retention_honors_owner_count_without_removing_manual_copies() -> None:
+    provider = CatalogProvider()
+    keys = [f"wherehouse-scheduled-{index}.whbackup" for index in range(4)]
+    provider.items = [StoredBackup(key, 1) for key in ["wherehouse-manual.whbackup", *keys]]
+    BackupService(provider).prune_scheduled(keys[0], set(keys), keep_last=2)  # type: ignore[arg-type]
+    assert provider.deleted == keys[2:]
+
+
 def test_scheduled_retention_does_not_prune_when_the_new_verified_backup_is_missing() -> None:
     provider = CatalogProvider()
     with pytest.raises(BackupError, match="missing"):

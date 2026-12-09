@@ -43,6 +43,8 @@ STATE_NAME = "update-state.json"
 LOCK_NAME = "lifecycle.lock"
 BACKUP_RUN_LOCK = "backup-run.lock"
 BACKUP_SCHEDULE_STATE = "backup-schedule.json"
+DEFAULT_BACKUP_RETENTION = 7
+MAX_BACKUP_RETENTION = 30
 RESTORE_STATE = "backup-restore.json"
 RESTORE_ACTIVE = {"preparing", "activating", "recovery_required"}
 POSTGRES_STATE = "postgresql-update.json"
@@ -1364,9 +1366,11 @@ def read_backup_schedule(root: Path) -> dict:
         return {
             "frequency": "off", "time": "02:00", "timeZone": "UTC", "weekday": 6,
             "destinations": ["local"], "nextRunAt": None, "lastRunAt": None,
-            "phase": "idle", "results": {},
+            "phase": "idle", "results": {}, "retentionCount": DEFAULT_BACKUP_RETENTION,
         }
-    return json.loads(path.read_text())
+    schedule = json.loads(path.read_text())
+    schedule.setdefault("retentionCount", DEFAULT_BACKUP_RETENTION)
+    return schedule
 
 
 def write_backup_schedule(root: Path, schedule: dict) -> None:
@@ -1417,6 +1421,7 @@ def save_backup_schedule(root: Path, payload: dict) -> dict:
     zone = payload.get("timeZone")
     weekday = payload.get("weekday")
     destinations = payload.get("destinations")
+    retention = payload.get("retentionCount")
     if (
         frequency not in ("off", "daily", "weekly")
         or not isinstance(hour, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", hour)
@@ -1425,6 +1430,7 @@ def save_backup_schedule(root: Path, payload: dict) -> dict:
         or not isinstance(destinations, list) or len(destinations) > 2
         or any(item not in ("local", "dropbox") for item in destinations)
         or (frequency != "off" and not destinations)
+        or ("retentionCount" in payload and (type(retention) is not int or not 1 <= retention <= MAX_BACKUP_RETENTION))
     ):
         raise RuntimeError("Choose a valid backup schedule and destination")
     try:
@@ -1437,6 +1443,8 @@ def save_backup_schedule(root: Path, payload: dict) -> dict:
         if frequency != "off" and "dropbox" in destinations and not fingerprint:
             raise RuntimeError("Connect Dropbox in WhereHouse before enabling scheduled uploads")
         schedule = read_backup_schedule(root)
+        if retention is not None:
+            schedule["retentionCount"] = retention
         schedule.update(frequency=frequency, time=hour, timeZone=zone, weekday=weekday,
                         destinations=list(dict.fromkeys(destinations)), dropboxConnection=fingerprint,
                         phase="idle")
@@ -1483,9 +1491,10 @@ def run_backup_schedule_task(root: Path) -> None:
                     snapshot = _json_command([*command, "scheduled-snapshot"])
                 finally:
                     compose(root, "start", "api")
-                worker_results = _json_command([
-                    *command, "scheduled-publish", snapshot["key"], *destinations,
-                ])
+                publish = [*command, "scheduled-publish", snapshot["key"], *destinations]
+                if schedule["retentionCount"] != DEFAULT_BACKUP_RETENTION:
+                    publish.extend(["--keep", str(schedule["retentionCount"])])
+                worker_results = _json_command(publish)
                 for name in destinations:
                     outcome = worker_results[name]
                     status = results.setdefault(name, {})

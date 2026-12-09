@@ -53,6 +53,7 @@ export type BackupScheduleSettings = {
   timeZone: string;
   weekday: number;
   destinations: BackupScheduleDestination[];
+  retentionCount?: number;
 };
 
 export type BackupSchedule = BackupScheduleSettings & {

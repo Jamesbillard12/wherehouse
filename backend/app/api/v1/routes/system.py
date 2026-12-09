@@ -113,6 +113,7 @@ class BackupScheduleRequest(BaseModel):
     timeZone: str = Field(min_length=1, max_length=128)
     weekday: int = Field(ge=0, le=6)
     destinations: list[Literal["local", "dropbox"]] = Field(max_length=2)
+    retentionCount: int | None = Field(default=None, strict=True, ge=1, le=30)
 
 
 class PrepareStorageRequest(BaseModel):
@@ -248,7 +249,7 @@ async def set_backup_schedule(
     await require_instance_owner(principal, session)
     if not get_settings().storage_management_enabled:
         raise HTTPException(status_code=404, detail="Appliance backup scheduling is unavailable")
-    return await appliance_request("backup.schedule.set", body.model_dump())
+    return await appliance_request("backup.schedule.set", body.model_dump(exclude_none=True))
 
 
 @router.get("/system/storage")

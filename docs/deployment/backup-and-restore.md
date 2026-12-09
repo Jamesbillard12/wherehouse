@@ -82,8 +82,9 @@ the browser closed and catches up once after a missed run when the app and prima
 available.
 
 WhereHouse pauses API writes while capturing a consistent snapshot, then starts the app again
-before storing and verifying the archive. It retains up to seven verified scheduled backups per
-destination and leaves manual and pre-update backups alone. The page reports the next run,
+before storing and verifying the archive. Owners can choose to retain 1–30 verified scheduled
+backups per destination. The default is seven. Older verified copies are removed after verifying a
+new scheduled backup. Manual and pre-update backups are kept. The page reports the next run,
 last successful backups, and any errors. Connecting or changing Dropbox requires explicit approval
 of scheduled uploads for that connection. Manual backups remain available between scheduled runs.
 
