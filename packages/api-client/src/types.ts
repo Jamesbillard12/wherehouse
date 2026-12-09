@@ -125,8 +125,14 @@ export type ApplianceStorageStatus = {
   usage: { totalBytes: number; usedBytes: number; freeBytes: number; percentUsed: number } | null
   nas: {
     enabled: boolean; available: boolean; share: 'Shared'; username: string | null; server: string; address: string
-    permissionError?: string; availabilityMessage?: string
+    permissionError?: string; availabilityMessage?: string; quotaError?: string
+    quota?: NasQuotaStatus
   }
+}
+
+export type NasQuotaStatus = {
+  limitBytes: number | null; usedBytes: number; limitFiles: number | null; usedFiles: number
+  maximumNewLimitGiB: number; reservedBytes: number
 }
 
 export type RemoteAdministrationStatus = {

@@ -100,3 +100,19 @@ def test_postgres_maintenance_rejects_device_credentials_before_contacting_host(
         asyncio.run(system.check_postgres_update(principal, MagicMock()))
     assert reason.value.status_code == 403
     host.assert_not_awaited()
+
+
+def test_nas_quota_requires_owner_and_only_passes_gib_to_host() -> None:
+    body = system.NasQuotaRequest(limitGiB=30)
+    with patch.object(system, "require_instance_owner") as owner, patch.object(
+        system, "appliance_request", return_value={"limitBytes": 30 * 1024**3},
+    ) as host:
+        principal = Principal(user=MagicMock(), method="user_session")
+        asyncio.run(system.set_nas_quota(body, principal, MagicMock()))
+        owner.assert_awaited_once()
+        host.assert_awaited_once_with("nas.quota.set", {"limitGiB": 30})
+        host.reset_mock()
+        with pytest.raises(system.HTTPException) as reason:
+            asyncio.run(system.set_nas_quota(body, Principal(user=MagicMock(), method="device"), MagicMock()))
+        assert reason.value.status_code == 403
+        host.assert_not_awaited()

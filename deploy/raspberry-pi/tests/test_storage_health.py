@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 from test_wherehouse_ops import ops
 
-
 DRIVE_UUID = "7c574844-f60a-49ef-a208-78d453504b63"
 
 

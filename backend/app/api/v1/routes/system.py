@@ -136,6 +136,10 @@ class EnableNasRequest(BaseModel):
     password: str = Field(min_length=12, max_length=128)
 
 
+class NasQuotaRequest(BaseModel):
+    limitGiB: int = Field(strict=True, ge=1, le=1024**2)
+
+
 class EnableRemoteAdminRequest(BaseModel):
     public_key: str = Field(min_length=32, max_length=8192)
 
@@ -285,6 +289,14 @@ async def enable_nas(body: EnableNasRequest, principal: PrincipalDep, session: S
 async def disable_nas(principal: PrincipalDep, session: SessionDep) -> dict:
     await require_appliance_owner(principal, session)
     return await appliance_request("nas.disable")
+
+
+@router.put("/system/nas/quota")
+async def set_nas_quota(body: NasQuotaRequest, principal: PrincipalDep, session: SessionDep) -> dict:
+    if principal.method != "user_session":
+        raise HTTPException(status_code=403, detail="An instance owner must sign in to change the NAS quota")
+    await require_instance_owner(principal, session)
+    return await appliance_request("nas.quota.set", body.model_dump())
 
 
 @router.get("/system/remote-administration")

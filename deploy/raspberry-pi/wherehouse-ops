@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,8 @@ import re
 import secrets
 import shutil
 import socket
+import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -59,6 +62,14 @@ APPLIANCE_SOCKET = Path("/run/wherehouse/ops.sock")
 STORAGE_CONFIRMATION = "ERASE AND USE THIS DRIVE"
 NAS_SHARE = "Shared"
 NAS_CONFIG = Path("/etc/samba/smb.conf")
+NAS_QUOTA_UNIT = Path("/etc/systemd/system/smbd.service.d/wherehouse-quota.conf")
+NAS_PROJECT_ID = 12017
+NAS_DEVICES_BY_UUID = Path("/dev/disk/by-uuid")
+NAS_PROJECT_INHERIT = 0x200
+NAS_FSGETXATTR = 0x801C581F
+NAS_FSSETXATTR = 0x401C5820
+NAS_MIN_FREE_INODES = 4096
+GIB = 1024**3
 NAS_USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 UUID_RE = re.compile(r"^[A-Fa-f0-9-]{4,64}$")
 SSH_KEY_TYPES = {"ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"}
@@ -611,22 +622,24 @@ def prepare_storage(root: Path, device_id: str, expected_id: str, confirmation: 
         partition = next((part["name"] for part in refreshed["partitions"] if part["name"]), None)
         if not partition:
             raise RuntimeError("Prepared disk partition was not discovered")
-        subprocess.run(["mkfs.ext4", "-F", "-L", "wherehouse-storage", partition], check=True)
+        subprocess.run(["mkfs.ext4", "-F", "-L", "wherehouse-storage", "-O", "project,quota",
+                        "-E", "quotatype=prjquota", partition], check=True)
         subprocess.run(["udevadm", "settle"], check=True)
         refreshed = _selected_disk(root, device_id)
         filesystem_uuid = refreshed.get("filesystemUuid")
         if not valid_filesystem_uuid(filesystem_uuid):
             raise RuntimeError("Prepared filesystem has no valid UUID")
-        state.update(phase="prepared", message="External storage is ready", device={k: disk[k] for k in ("id", "model", "vendor", "capacityBytes")}, filesystemUuid=filesystem_uuid)
+        state.update(phase="prepared", message="External storage is ready", device={k: disk[k] for k in ("id", "model", "vendor", "capacityBytes")}, filesystemUuid=filesystem_uuid, projectQuotas=True)
         write_storage_state(root, state)
         return state
 
 
-def _mount_uuid(filesystem_uuid: str) -> None:
+def _mount_uuid(filesystem_uuid: str, *, project_quotas: bool = False) -> None:
     if not valid_filesystem_uuid(filesystem_uuid):
         raise RuntimeError("Invalid filesystem UUID")
     STORAGE_MOUNT.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["mount", "-t", "ext4", f"UUID={filesystem_uuid}", str(STORAGE_MOUNT)], check=True)
+    options = ["-o", "prjquota"] if project_quotas else []
+    subprocess.run(["mount", "-t", "ext4", *options, f"UUID={filesystem_uuid}", str(STORAGE_MOUNT)], check=True)
 
 
 def prepared_disk(root: Path, state: dict, device_id: str, filesystem_uuid: str) -> dict:
@@ -678,7 +691,8 @@ def migrate_storage(root: Path, filesystem_uuid: str, *, locked: bool = False) -
         mounted = bound = backup_bound = False
         try:
             compose(root, "down")
-            _mount_uuid(filesystem_uuid)
+            project_quotas = state.get("projectQuotas") is True
+            _mount_uuid(filesystem_uuid, project_quotas=project_quotas)
             mounted = True
             application = STORAGE_MOUNT / "application"
             shares = STORAGE_MOUNT / "shares"
@@ -705,7 +719,8 @@ def migrate_storage(root: Path, filesystem_uuid: str, *, locked: bool = False) -
             marker = "# WhereHouse primary storage"
             lines = [line for line in fstab.read_text().splitlines()
                      if marker not in line and str(STORAGE_MOUNT) not in line]
-            entries = (f"UUID={filesystem_uuid} {STORAGE_MOUNT} ext4 defaults,nofail,x-systemd.device-timeout=30 0 2 {marker}\n"
+            quota_option = ",prjquota" if project_quotas else ""
+            entries = (f"UUID={filesystem_uuid} {STORAGE_MOUNT} ext4 defaults,nofail,x-systemd.device-timeout=30{quota_option} 0 2 {marker}\n"
                        f"{application} {root} none bind,x-systemd.requires-mounts-for={STORAGE_MOUNT} 0 0 {marker}\n"
                        f"{backups} {root / 'backups'} none bind,x-systemd.requires-mounts-for={STORAGE_MOUNT} 0 0 {marker}\n")
             atomic_write(fstab, "\n".join(lines) + "\n" + entries, 0o644)
@@ -858,6 +873,102 @@ def repair_nas_permissions(root: Path) -> None:
             write_storage_state(root, state)
 
 
+class NasQuota(ctypes.Structure):
+    # Linux UAPI if_dqblk. Block limits use 1 KiB units, usage is in bytes.
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "block_hard", "block_soft", "used_bytes", "inode_hard", "inode_soft",
+        "used_inodes", "block_time", "inode_time",
+    )] + [("valid", ctypes.c_uint32)]
+
+
+def nas_quota_call(device: Path, command: int, quota: NasQuota) -> None:
+    quotactl = ctypes.CDLL(None, use_errno=True).quotactl
+    quotactl.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+    if quotactl((command << 8) | 2, os.fsencode(device), NAS_PROJECT_ID, ctypes.byref(quota)):
+        error_code = ctypes.get_errno()
+        raise OSError(error_code, os.strerror(error_code))
+
+
+def nas_quota(root: Path, state: dict, *, limit_gib: int | None = None, initialize: bool = False) -> dict:
+    if not state.get("projectQuotas"):
+        raise RuntimeError("This drive was prepared without project quotas. Use quota-capable primary storage.")
+    verify_primary_storage(root, state)
+    validate_nas_mount(state)
+    share = STORAGE_MOUNT / "shares" / NAS_SHARE
+    device = NAS_DEVICES_BY_UUID / state["filesystemUuid"]
+    fsxattr = struct.Struct("=IIIII8s")
+    try:
+        if share.resolve() != share:
+            raise RuntimeError("The NAS share must be a directory on the configured primary drive.")
+        fd = os.open(share, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            device_stat = device.stat()
+            if not stat.S_ISBLK(device_stat.st_mode) or os.fstat(fd).st_dev != device_stat.st_rdev:
+                raise RuntimeError("The NAS share is on the wrong filesystem.")
+            attrs = list(fsxattr.unpack(fcntl.ioctl(fd, NAS_FSGETXATTR, bytes(fsxattr.size))))
+            tagged = attrs[3] == NAS_PROJECT_ID and bool(attrs[0] & NAS_PROJECT_INHERIT)
+            if attrs[3] not in (0, NAS_PROJECT_ID) or (attrs[0] & NAS_PROJECT_INHERIT and not tagged):
+                raise RuntimeError("The NAS share already belongs to a different project quota.")
+            current = NasQuota()
+            nas_quota_call(device, 0x800007, current)  # Q_GETQUOTA
+            filesystem = os.statvfs(STORAGE_MOUNT)
+            block_size = filesystem.f_frsize
+            reserve = max(STORAGE_WARNING_FREE, filesystem.f_blocks * block_size // 10)
+            reserve_inodes = max(NAS_MIN_FREE_INODES, filesystem.f_files // 10)
+            maximum = max(0, (filesystem.f_bavail * block_size + current.used_bytes - reserve) // GIB)
+            inode_limit = max(0, filesystem.f_favail + current.used_inodes - reserve_inodes)
+            if initialize and not tagged:
+                limit_gib = maximum
+            if limit_gib is not None:
+                if not tagged:
+                    if state["nas"]["enabled"]:
+                        raise RuntimeError("Disable Network Storage before setting its first quota.")
+                    if current.used_bytes or current.used_inodes:
+                        raise RuntimeError("The NAS project ID is already in use on this filesystem.")
+                    with os.scandir(fd) as entries:
+                        if next(entries, None) is not None:
+                            raise RuntimeError("The share must be empty before its first quota can be enabled.")
+                requested = limit_gib * GIB
+                if limit_gib < 1 or (limit_gib > maximum and requested > current.block_hard * 1024):
+                    raise RuntimeError(f"Choose a quota that leaves room for WhereHouse. Maximum increase: {maximum} GiB.")
+                if tagged and current.inode_hard:
+                    inode_limit = current.inode_hard
+                if inode_limit < 1:
+                    raise RuntimeError("Free up filesystem file slots before setting a NAS quota.")
+                blocks = requested // 1024
+                nas_quota_call(device, 0x800008, NasQuota(block_hard=blocks, inode_hard=inode_limit, valid=5))  # Q_SETQUOTA
+                if not tagged:
+                    attrs[0] |= NAS_PROJECT_INHERIT
+                    attrs[3] = NAS_PROJECT_ID
+                    fcntl.ioctl(fd, NAS_FSSETXATTR, fsxattr.pack(*attrs))
+                verified = fsxattr.unpack(fcntl.ioctl(fd, NAS_FSGETXATTR, bytes(fsxattr.size)))
+                nas_quota_call(device, 0x800007, current)
+                if (verified[3] != NAS_PROJECT_ID or not verified[0] & NAS_PROJECT_INHERIT
+                        or current.block_hard != blocks or current.inode_hard != inode_limit):
+                    raise RuntimeError("The filesystem did not apply the NAS quota.")
+                tagged = True
+            return {
+                "limitBytes": current.block_hard * 1024 if tagged else None,
+                "usedBytes": current.used_bytes if tagged else 0,
+                "limitFiles": current.inode_hard if tagged else None,
+                "usedFiles": current.used_inodes if tagged else 0,
+                "maximumNewLimitGiB": maximum,
+                "reservedBytes": reserve,
+            }
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise RuntimeError("Could not verify or change the filesystem quota for Shared.") from exc
+
+
+def configure_nas_quota(root: Path, limit_gib: object) -> dict:
+    if type(limit_gib) is not int or not 1 <= limit_gib <= 1024**2:
+        raise RuntimeError("Enter a positive whole-number NAS quota in GiB.")
+    with LifecycleLock(root):
+        state = read_storage_state(root)
+        return nas_quota(root, state, limit_gib=limit_gib)
+
+
 def configure_nas(root: Path, enabled: bool, username: str | None = None, password: str | None = None) -> dict:
     with LifecycleLock(root):
         state = read_storage_state(root)
@@ -875,6 +986,12 @@ def configure_nas(root: Path, enabled: bool, username: str | None = None, passwo
                                 "--shell", "/usr/sbin/nologin", username], check=True)
                 account = pwd.getpwnam(username)
             provision_nas_permissions(account)
+            if state.get("projectQuotas"):
+                quota = nas_quota(root, state, initialize=True)
+                if not quota["limitBytes"] or not quota["limitFiles"]:
+                    raise RuntimeError("Network Storage requires a verified byte and file quota on this drive.")
+                atomic_write(NAS_QUOTA_UNIT, f"[Service]\nExecStartPre={INSTALL_DIR}/deploy/raspberry-pi/wherehouse-ops nas-quota-check\n", 0o644)
+                subprocess.run(["systemctl", "daemon-reload"], check=True)
             subprocess.run(["smbpasswd", "-s", "-a", username], input=f"{password}\n{password}\n", text=True, check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             config = f"""[global]\n   server role = standalone server\n   map to guest = Never\n   disable netbios = yes\n\n[{NAS_SHARE}]\n   path = {share}\n   valid users = {username}\n   read only = no\n   guest ok = no\n   follow symlinks = no\n   wide links = no\n"""
@@ -1221,6 +1338,14 @@ def appliance_status(root: Path) -> dict:
                                               else "Could not verify the drive for Network Storage.")
             else:
                 nas["available"] = True
+        if state.get("projectQuotas"):
+            try:
+                nas["quota"] = nas_quota(root, state)
+                if nas.get("enabled") and (not nas["quota"]["limitBytes"] or not nas["quota"]["limitFiles"]):
+                    raise RuntimeError("Could not confirm that the NAS quota is enforced.")
+            except RuntimeError as exc:
+                nas["quotaError"] = str(exc)
+                nas["available"] = False
     except RuntimeError as exc:
         state.update(phase="unavailable", message=str(exc))
     except OSError:
@@ -1896,6 +2021,8 @@ def serve(root: Path, socket_path: Path, public_key: Path) -> None:
                         root, True, payload.get("username"), payload.get("password"))}
                 elif command == "nas.disable":
                     response = {"ok": True, "status": configure_nas(root, False)}
+                elif command == "nas.quota.set":
+                    response = {"ok": True, "status": configure_nas_quota(root, payload.get("limitGiB"))}
                 elif command == "remote_admin.status":
                     response = {"ok": True, "status": remote_admin_status(root)}
                 elif command == "remote_admin.enable":
@@ -1986,6 +2113,7 @@ def main() -> int:
     sub.add_parser("update-check")
     sub.add_parser("update-status")
     sub.add_parser("storage-status")
+    sub.add_parser("nas-quota-check")
     status = sub.add_parser("status")
     status.add_argument("--json", action="store_true")
     daemon = sub.add_parser("update-serve")
@@ -2024,6 +2152,10 @@ def main() -> int:
             print(json.dumps(read_state(args.root)))
         elif args.command == "storage-status":
             print(json.dumps(appliance_status(args.root)))
+        elif args.command == "nas-quota-check":
+            quota = nas_quota(args.root, read_storage_state(args.root))
+            if not quota["limitBytes"] or not quota["limitFiles"]:
+                raise RuntimeError("Network Storage requires an enforced byte and file quota.")
         elif args.command == "status":
             status_payload = health_status(args.root)
             if args.json:

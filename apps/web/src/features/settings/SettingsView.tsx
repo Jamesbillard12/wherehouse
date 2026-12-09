@@ -63,6 +63,7 @@ import { ExternalDriveSetup, useExternalDriveSetup } from "../storage/ExternalDr
 import { BackupRestoreCard } from "./BackupRestoreCard";
 import { BackupScheduleCard } from "./BackupScheduleCard";
 import { DropboxConnectDialog } from "./DropboxConnectDialog";
+import { NasQuotaSettings } from "./NasQuotaSettings";
 import { PostgresUpdateCard } from "./PostgresUpdateCard";
 import { PrinterSettings } from "./PrinterSettings";
 
@@ -214,7 +215,7 @@ function NetworkStorageSettings({ isOwner, token }: { isOwner: boolean; token: s
     <div className="settings-card"><h3>{!status ? "Loading network storage…" : status.nas.enabled
       ? (status.nas.available ? "Network storage enabled" : "Network storage unavailable") : "Network storage disabled"}</h3>
       {status?.nas.enabled && !status.nas.available ? <StatusMessage tone="warning">
-        {status.nas.permissionError ?? status.nas.availabilityMessage ?? status.message}
+        {status.nas.permissionError ?? status.nas.availabilityMessage ?? status.nas.quotaError ?? status.message}
       </StatusMessage> : null}
       {status?.nas.enabled ? <><p>Server <strong>{status.nas.server}</strong><br />Protocol <strong>SMB</strong><br />Share <strong>Shared</strong></p><p><code>{status.nas.address}</code><br /><code>\\\\{status.nas.server}\\Shared</code></p>
         {isOwner ? <><form onSubmit={(event) => void enable(event)}><input name="username" type="hidden" value={status.nas.username ?? ""} /><label>New password<Input autoComplete="new-password" minLength={12} name="password" required type="password" /></label><label>Confirm new password<Input autoComplete="new-password" minLength={12} name="passwordConfirmation" required type="password" /></label><Button pending={busy} type="submit">Change Password</Button></form><Button disabled={busy} onClick={() => setConfirmingDisable(true)} variant="destructive">Disable Network Storage</Button></> : null}</> : status?.primary !== "external" ?
@@ -225,6 +226,9 @@ function NetworkStorageSettings({ isOwner, token }: { isOwner: boolean; token: s
           <label>Confirm password<Input autoComplete="new-password" minLength={12} name="passwordConfirmation" required type="password" /></label>
           {isOwner ? <Button className="primary-button" pending={busy} type="submit">Enable Network Storage</Button> : null}</form>}
     </div>{error && !confirmingDisable ? <div className="alert">{error}</div> : null}
+    {status?.nas.quota ? <NasQuotaSettings quota={status.nas.quota} isOwner={isOwner} token={token} onSaved={refresh} /> : null}
+    {status?.nas.enabled && status.nas.available && !status.nas.quota && !status.nas.quotaError
+      ? <StatusMessage tone="warning">Shared has no enforced quota on this drive. Large transfers can fill primary storage.</StatusMessage> : null}
     <ConfirmDialog busy={busy} confirmLabel="Disable sharing" description="Devices will immediately lose access to the Shared folder. WhereHouse application data and backups are not affected." destructive error={error} onCancel={() => { setConfirmingDisable(false); setError(null); }} onConfirm={disable} open={confirmingDisable} title="Disable Network Storage?" />
   </>;
 }

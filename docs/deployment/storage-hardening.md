@@ -23,6 +23,33 @@ conversion. Treat project-quota support and enforcement as conditions to verify 
 kernel and tools. [ext4 feature documentation](https://www.kernel.org/doc/html/v5.0/filesystems/ext4/globals.html)
 and [tune2fs](https://man7.org/linux/man-pages/man8/tune2fs.8.html) describe the relevant filesystem features.
 
+## Shared folder quota
+
+Newly prepared external primary drives enable ext4 project quotas. The appliance applies an initial
+byte and inode hard limit when enabling `Shared` on a quota-capable drive. Samba checks that the
+limits are active on startup. An instance owner can change the byte limit in **Settings → Network
+Storage → Shared folder quota**. The screen shows allocated space and inode use from the kernel.
+The initial limit and increases leave at least 2 GiB or 10% of filesystem capacity, whichever is
+greater, available for other storage at configuration time. Limits continue to apply during concurrent
+writes. If a lower limit is below current usage, existing files remain readable and space must be freed
+before more can be written. Other uses of the disk, including backups and media, still consume space.
+
+Existing primary drives prepared without project quotas keep their format and SMB configuration.
+Settings warns when the share has no enforced quota. Moving those files to quota-capable storage and
+validating an in-place conversion path are separate operations.
+
+## Validation completed
+
+- A local synthetic backup restored into a separate, empty PostgreSQL 17.12 instance via the
+  existing CLI. Workspace and owner membership, inventory quantity, QR ID and image contents matched.
+  The session credential was excluded, and a second restore into the populated target was refused.
+- The Pi 4's ARM64 kernel enforced block and inode limits on a scratch ext4 filesystem created in
+  RAM. The production quota routine was also verified on a separate RAM-backed filesystem through
+  setting, concurrent writes, space recovery and remount. The app, its real USB drive and Samba
+  configuration were left alone.
+
+## Independent recovery copies
+
 A backup stored on the primary drive can recover a logical change but may disappear with that drive.
 Settings warns when a local backup shares the application filesystem. Two filesystems can still be
 partitions on the same physical disk.
