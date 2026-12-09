@@ -119,10 +119,13 @@ export type StorageDevice = {
 export type ApplianceStorageStatus = {
   schemaVersion: 1; primary: 'internal' | 'external'; filesystemUuid: string | null
   device?: { id: string } | null
-  phase: 'healthy' | 'low_space' | 'preparing' | 'prepared' | 'migrating' | 'unavailable' | 'failed'
+  phase: 'healthy' | 'low_space' | 'critical' | 'preparing' | 'prepared' | 'migrating' | 'unavailable' | 'failed'
   message: string; devices: StorageDevice[]; mountPoint: string | null
   usage: { totalBytes: number; usedBytes: number; freeBytes: number; percentUsed: number } | null
-  nas: { enabled: boolean; available: boolean; share: 'Shared'; username: string | null; server: string; address: string }
+  nas: {
+    enabled: boolean; available: boolean; share: 'Shared'; username: string | null; server: string; address: string
+    permissionError?: string; availabilityMessage?: string
+  }
 }
 
 export type RemoteAdministrationStatus = {

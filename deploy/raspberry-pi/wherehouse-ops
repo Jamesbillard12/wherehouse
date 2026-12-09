@@ -53,6 +53,8 @@ POSTGRES_INTERRUPTED = {"checking", "downloading", "backing_up", "installing", "
 RESTORE_BACKUP_KEY = re.compile(r"wherehouse-(?:scheduled-)?[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}\.whbackup")
 STORAGE_STATE_NAME = "storage-state.json"
 STORAGE_MOUNT = Path("/mnt/wherehouse-storage")
+STORAGE_WARNING_FREE = 2 * 1024**3
+STORAGE_CRITICAL_FREE = 512 * 1024**2
 APPLIANCE_SOCKET = Path("/run/wherehouse/ops.sock")
 STORAGE_CONFIRMATION = "ERASE AND USE THIS DRIVE"
 NAS_SHARE = "Shared"
@@ -931,19 +933,24 @@ def initialize(root: Path, hostname: Optional[str], image_version: str, build_da
     return True
 
 
-def validate_storage(root: Path, minimum_free: int = 512 * 1024 * 1024) -> None:
-    if not root.is_dir() or not os.access(root, os.W_OK):
-        raise RuntimeError(f"Data directory is unavailable or not writable: {root}")
-    state = read_storage_state(root)
+def verify_primary_storage(root: Path, state: dict) -> None:
     if state.get("primary") == "external":
         expected = state.get("filesystemUuid")
         try:
-            actual = subprocess.run(["findmnt", "-n", "-o", "UUID", "--target", str(root)],
-                                    check=True, capture_output=True, text=True).stdout.strip()
-        except subprocess.CalledProcessError as exc:
-            raise RuntimeError("Primary storage unavailable; reconnect the configured drive") from exc
-        if not expected or actual.lower() != str(expected).lower():
-            raise RuntimeError("Primary storage unavailable; the mounted drive identity is incorrect")
+            fields = subprocess.run(
+                ["findmnt", "-n", "-o", "UUID,FSROOT", "--mountpoint", str(root)],
+                check=True, capture_output=True, text=True, timeout=3,
+            ).stdout.split()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("Reconnect the configured external primary drive to access WhereHouse storage.") from exc
+        if not valid_filesystem_uuid(expected) or len(fields) != 2 or fields[0].lower() != expected.lower() or fields[1] != "/application":
+            raise RuntimeError("The configured external primary drive is not mounted at the WhereHouse data directory.")
+    if not root.is_dir() or not os.access(root, os.W_OK) or os.statvfs(root).f_flag & os.ST_RDONLY:
+        raise RuntimeError("Primary storage is unavailable or read-only. Check the drive before resuming writes.")
+
+
+def validate_storage(root: Path, minimum_free: int = STORAGE_CRITICAL_FREE) -> None:
+    verify_primary_storage(root, read_storage_state(root))
     free = shutil.disk_usage(root).free
     if free < minimum_free:
         raise RuntimeError(f"Insufficient free space in {root}: {free} bytes")
@@ -1191,24 +1198,38 @@ def send_response(connection: socket.socket, response: dict) -> None:
 
 def appliance_status(root: Path) -> dict:
     state = read_storage_state(root)
+    nas = state["nas"]
+    nas["available"] = False
+    state["usage"] = None
     try:
+        verify_primary_storage(root, state)
         usage = shutil.disk_usage(root)
+        if usage.total <= 0:
+            raise OSError("Primary storage reported zero capacity")
         state["usage"] = {"totalBytes": usage.total, "usedBytes": usage.used, "freeBytes": usage.free,
                           "percentUsed": round(usage.used * 100 / usage.total, 1)}
-        if state.get("phase") == "healthy" and usage.free < 2 * 1024 * 1024 * 1024:
-            state.update(phase="low_space", message="Primary storage is running low on free space")
+        if state.get("phase") == "healthy":
+            if usage.free < STORAGE_CRITICAL_FREE:
+                state.update(phase="critical", message="Primary storage is critically low. Free space before adding files or running a backup.")
+            elif usage.free < STORAGE_WARNING_FREE:
+                state.update(phase="low_space", message="Primary storage is running low. Free space or move backups to a separate drive.")
+        if nas.get("enabled") and not nas.get("permissionError"):
+            try:
+                validate_nas_mount(state)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                nas["availabilityMessage"] = (str(exc) if isinstance(exc, RuntimeError)
+                                              else "Could not verify the drive for Network Storage.")
+            else:
+                nas["available"] = True
+    except RuntimeError as exc:
+        state.update(phase="unavailable", message=str(exc))
     except OSError:
-        state["usage"] = None
+        state.update(phase="unavailable", message="Could not read primary storage. Check the drive and retry.")
     state["devices"] = [{key: value for key, value in device.items() if key != "devicePath"}
                         for device in list_storage_devices(root)]
     state["mountPoint"] = str(STORAGE_MOUNT) if state.get("primary") == "external" else None
     state["nas"]["server"] = f"{parse_env(root / 'config/appliance.env').get('WHEREHOUSE_HOSTNAME', 'wherehouse')}.local"
     state["nas"]["address"] = f"smb://{state['nas']['server']}/{NAS_SHARE}"
-    if state.get("primary") == "external" and not STORAGE_MOUNT.is_mount():
-        state.update(phase="unavailable", message="Primary storage unavailable")
-        state["nas"]["available"] = False
-    else:
-        state["nas"]["available"] = bool(state["nas"].get("enabled") and not state["nas"].get("permissionError"))
     return state
 
 

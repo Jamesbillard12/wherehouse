@@ -174,14 +174,16 @@ function StorageSettings({ isOwner, token }: { isOwner: boolean; token: string }
   const setup = useExternalDriveSetup(token);
   const { status } = setup;
   const primaryDevice = status?.primary === "external" ? status.devices.find((drive) => drive.primary) : null;
+  const storageTone = status?.phase === "low_space" ? "warning"
+    : status?.phase === "critical" || status?.phase === "unavailable" || status?.phase === "failed" ? "error" : null;
   return <>
     <p className="eyebrow">Appliance data</p><h2>Storage</h2>
     <div className="settings-card"><h3>Primary storage</h3>
       <p><strong>{status?.primary === "external" ? "External USB drive" : "Internal SD card"}</strong></p>
       {primaryDevice ? <p>{primaryDevice.vendor ? `${primaryDevice.vendor} ` : ""}{primaryDevice.model ?? "USB drive"}<br />
-        {(primaryDevice.capacityBytes / 1_000_000_000).toFixed(0)} GB · {primaryDevice.filesystem ?? "Unknown filesystem"}
-        {primaryDevice.usage ? <><br />{(primaryDevice.usage.usedBytes / 1_000_000_000).toFixed(1)} GB used · {(primaryDevice.usage.freeBytes / 1_000_000_000).toFixed(1)} GB free</> : null}</p> : null}
-      <p className="muted">{status?.message ?? "Loading storage status…"}</p>
+        {(primaryDevice.capacityBytes / 1_000_000_000).toFixed(0)} GB · {primaryDevice.filesystem ?? "Unknown filesystem"}</p> : null}
+      {storageTone ? <StatusMessage tone={storageTone}>{status?.message}</StatusMessage>
+        : <p className="muted">{status?.message ?? "Loading storage status…"}</p>}
       {status?.usage ? <p>{(status.usage.totalBytes / 1_000_000_000).toFixed(1)} GB total · {(status.usage.usedBytes / 1_000_000_000).toFixed(1)} GB used · {(status.usage.freeBytes / 1_000_000_000).toFixed(1)} GB free ({status.usage.percentUsed}% used)</p> : null}
       {status?.filesystemUuid ? <small>Filesystem ID {status.filesystemUuid}</small> : null}
     </div>
@@ -209,7 +211,11 @@ function NetworkStorageSettings({ isOwner, token }: { isOwner: boolean; token: s
   async function disable() { setBusy(true); setError(null); try { await disableNetworkStorage(token); await refresh(); setConfirmingDisable(false); } catch (reason) { setError(message(reason)); } finally { setBusy(false); } }
   return <>
     <p className="eyebrow">Authenticated SMB sharing</p><h2>Network Storage</h2>
-    <div className="settings-card"><h3>Status: {status?.nas.enabled ? "Enabled" : "Disabled"}</h3>
+    <div className="settings-card"><h3>{!status ? "Loading network storage…" : status.nas.enabled
+      ? (status.nas.available ? "Network storage enabled" : "Network storage unavailable") : "Network storage disabled"}</h3>
+      {status?.nas.enabled && !status.nas.available ? <StatusMessage tone="warning">
+        {status.nas.permissionError ?? status.nas.availabilityMessage ?? status.message}
+      </StatusMessage> : null}
       {status?.nas.enabled ? <><p>Server <strong>{status.nas.server}</strong><br />Protocol <strong>SMB</strong><br />Share <strong>Shared</strong></p><p><code>{status.nas.address}</code><br /><code>\\\\{status.nas.server}\\Shared</code></p>
         {isOwner ? <><form onSubmit={(event) => void enable(event)}><input name="username" type="hidden" value={status.nas.username ?? ""} /><label>New password<Input autoComplete="new-password" minLength={12} name="password" required type="password" /></label><label>Confirm new password<Input autoComplete="new-password" minLength={12} name="passwordConfirmation" required type="password" /></label><Button pending={busy} type="submit">Change Password</Button></form><Button disabled={busy} onClick={() => setConfirmingDisable(true)} variant="destructive">Disable Network Storage</Button></> : null}</> : status?.primary !== "external" ?
         <p>Network Storage requires an external primary drive so ordinary files never fill the appliance SD card.</p> :
