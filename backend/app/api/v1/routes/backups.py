@@ -88,7 +88,7 @@ def current_status():
     settings = get_settings()
     local_config = LocalDestinationStore(settings.backup_local_config_file).load()
     local_path = local_config.path if local_config else Path(settings.backup_local_dir)
-    local = LocalBackupProvider(local_path)
+    local = LocalBackupProvider.from_config(local_config, settings.backup_local_dir)
     credential_store = DropboxCredentialStore(settings.dropbox_credential_file)
     refresh_token = credential_store.load() or settings.dropbox_refresh_token
     dropbox_configured = bool(settings.dropbox_app_key and refresh_token)
@@ -117,7 +117,7 @@ def current_status():
                 provider_name="local",
                 display_name=local_config.label if local_config else "External storage",
                 management="cli",
-                configured=local_path.expanduser().is_dir(),
+                configured=local_config is not None or local_path.expanduser().is_dir(),
                 provider=local,
                 capacity=local.storage_capacity(),
                 shares_primary_filesystem=(

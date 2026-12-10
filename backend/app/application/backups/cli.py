@@ -83,7 +83,7 @@ def provider_from_settings(name: str):
     settings = get_settings()
     if name == "local":
         configured = LocalDestinationStore(settings.backup_local_config_file).load()
-        return LocalBackupProvider(configured.path if configured else settings.backup_local_dir)
+        return LocalBackupProvider.from_config(configured, settings.backup_local_dir)
     if name == "dropbox":
         refresh_token = DropboxCredentialStore(settings.dropbox_credential_file).load()
         return DropboxBackupProvider(
@@ -234,9 +234,9 @@ def main(argv: list[str] | None = None) -> int:
                 else Path(settings.backup_local_dir).expanduser().resolve()
             )
             try:
-                free = LocalDestinationStore.validate(local_path)
+                free = LocalBackupProvider.from_config(configured, settings.backup_local_dir).require_capacity().free_bytes
                 local = {"healthy": True, "free_bytes": free}
-            except BackupError as error:
+            except (BackupError, OSError) as error:
                 local = {"healthy": False, "error": str(error)}
             print(
                 json.dumps(

@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Literal
 
-from app.application.backups.errors import BackupProviderError
+from app.application.backups.errors import BackupDestinationUnavailable, BackupProviderError
 from app.application.backups.models import StorageCapacity
 from app.application.backups.ports import BackupProvider
 
@@ -54,7 +54,7 @@ def destination_status(
         )
     try:
         backups = provider.list()
-    except BackupProviderError:
+    except BackupProviderError as error:
         return BackupDestinationStatus(
             kind,
             provider_name,
@@ -64,7 +64,8 @@ def destination_status(
             True,
             None,
             management,
-            "The destination could not be reached or authorized.",
+            str(error) if isinstance(error, BackupDestinationUnavailable)
+            else "The destination could not be reached or authorized.",
             capacity,
             shares_primary_filesystem,
         )

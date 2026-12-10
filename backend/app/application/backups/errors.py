@@ -14,5 +14,9 @@ class BackupProviderError(BackupError):
     pass
 
 
+class BackupDestinationUnavailable(BackupProviderError):
+    """A configured destination could not be verified."""
+
+
 class RestoreSafetyError(BackupError):
     pass

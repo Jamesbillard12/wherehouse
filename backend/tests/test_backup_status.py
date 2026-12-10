@@ -1,3 +1,4 @@
+import os
 from datetime import UTC, datetime
 
 from app.application.backups.errors import BackupProviderError
@@ -105,7 +106,7 @@ def test_reports_capacity_from_the_configured_local_backup_path(monkeypatch, tmp
     provider = LocalBackupProvider(path)
 
     def disk_usage(root):
-        assert root == path
+        assert os.fstat(root).st_ino == path.stat().st_ino
         return SimpleNamespace(total=1000, used=125, free=850)
 
     monkeypatch.setattr("app.infrastructure.backups.local.shutil.disk_usage", disk_usage)

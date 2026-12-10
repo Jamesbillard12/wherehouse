@@ -53,6 +53,9 @@ validating an in-place conversion path are separate operations.
 A backup stored on the primary drive can recover a logical change but may disappear with that drive.
 Settings warns when a local backup shares the application filesystem. Two filesystems can still be
 partitions on the same physical disk.
+Explicitly registered local backup destinations verify their on-volume identity for listing,
+writing, retrieving, and pruning archives. Older registrations need to be saved again with the
+intended drive mounted to establish that identity.
 Keep an independent copy on Dropbox or a physically separate backup disk. For a replacement appliance,
 use the [clean restore procedure](backup-and-restore.md#clean-restore). Current portable artifacts
 exclude secrets and SMB files. The Settings restore on an existing Pi uses locally recorded receipts.

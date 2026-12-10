@@ -19,8 +19,9 @@ policy; monitor this directory's disk use.
 ## Local disk or mounted external SSD
 
 Create and mount the destination first, then save it with the server-side admin CLI. WhereHouse
-intentionally does not create the destination: an absent or unmounted SSD therefore fails instead of
-silently writing to the system disk.
+registers it with a hidden, private identity marker. If the drive disappears or another drive takes
+its place, WhereHouse refuses operations against the configured destination, even when the mount
+directory still exists. Reconnect the original drive to resume.
 
 ```bash
 python -m app.application.backups.cli configure-local /mnt/wherehouse-backups \
@@ -41,6 +42,11 @@ environment fallback when no saved configuration exists. The `destinations` comm
 path, mount/write health, and available bytes to the server administrator; authenticated client status
 receives the friendly label, health state, and used, available, and total bytes for the
 configured backup filesystem.
+
+If an older saved destination has no identity marker, mount the intended drive and run
+`configure-local` again with its existing path and label. This registers the destination and
+preserves existing archives. Environment-only local paths continue to use their host-managed mount
+configuration.
 
 Writes use a hidden `.incomplete` sibling, check available bytes, flush/fsync, and atomically rename.
 Missing mounts, insufficient space, permission errors, disconnect/write failures, and missing objects
