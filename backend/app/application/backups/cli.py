@@ -83,7 +83,7 @@ def provider_from_settings(name: str):
     settings = get_settings()
     if name == "local":
         configured = LocalDestinationStore(settings.backup_local_config_file).load()
-        return LocalBackupProvider(configured.path if configured else settings.backup_local_dir)
+        return LocalBackupProvider.from_config(configured, settings.backup_local_dir)
     if name == "dropbox":
         refresh_token = DropboxCredentialStore(settings.dropbox_credential_file).load()
         return DropboxBackupProvider(
@@ -114,7 +114,7 @@ def create_snapshot(settings, *, scheduled: bool = False) -> Path:
     return artifact
 
 
-def prune_verified_backups(service: BackupService, key: str, ledger: Path) -> None:
+def prune_verified_backups(service: BackupService, key: str, ledger: Path, *, keep_last: int = 7) -> None:
     keys = set(json.loads(ledger.read_text())) if ledger.exists() else set()
     keys.add(key)
 
@@ -132,12 +132,12 @@ def prune_verified_backups(service: BackupService, key: str, ledger: Path) -> No
 
     # Later runs only count files that we know a previous run verified.
     save()
-    service.prune_scheduled(key, keys)
+    service.prune_scheduled(key, keys, keep_last=keep_last)
     keys.intersection_update(item.key for item in service.list())
     save()
 
 
-def publish_scheduled_backup(artifact: Path, destinations: list[str], config_directory: Path) -> dict:
+def publish_scheduled_backup(artifact: Path, destinations: list[str], config_directory: Path, *, keep_last: int = 7) -> dict:
     results = {}
     for destination in destinations:
         try:
@@ -148,7 +148,8 @@ def publish_scheduled_backup(artifact: Path, destinations: list[str], config_dir
             continue
         results[destination] = {"verified": True, "message": None}
         try:
-            prune_verified_backups(service, stored.key, config_directory / f"scheduled-backups-{destination}.json")
+            prune_verified_backups(service, stored.key, config_directory / f"scheduled-backups-{destination}.json",
+                                   keep_last=keep_last)
         except (BackupError, OSError, ValueError, TypeError):
             results[destination]["message"] = "Backup verified. Could not remove older scheduled backups."
 
@@ -172,6 +173,7 @@ def parser() -> argparse.ArgumentParser:
     scheduled = commands.add_parser("scheduled-publish", help="store and verify a scheduled snapshot")
     scheduled.add_argument("key")
     scheduled.add_argument("destinations", choices=("local", "dropbox"), nargs="+")
+    scheduled.add_argument("--keep", type=int, default=7)
     verify = commands.add_parser("verify", help="verify an artifact without restoring it")
     verify.add_argument("artifact", type=Path)
     inspect = commands.add_parser("inspect", help="print a verified artifact manifest")
@@ -232,9 +234,9 @@ def main(argv: list[str] | None = None) -> int:
                 else Path(settings.backup_local_dir).expanduser().resolve()
             )
             try:
-                free = LocalDestinationStore.validate(local_path)
+                free = LocalBackupProvider.from_config(configured, settings.backup_local_dir).require_capacity().free_bytes
                 local = {"healthy": True, "free_bytes": free}
-            except BackupError as error:
+            except (BackupError, OSError) as error:
                 local = {"healthy": False, "error": str(error)}
             print(
                 json.dumps(
@@ -295,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
             if storage.list_keys():
                 raise BackupError("Restore media destination is not empty; use a clean environment")
             media = SelectedMediaRepository(storage, [])
+            scratch = Path(settings.backup_staging_dir)
+            scratch.mkdir(parents=True, exist_ok=True)
             logger.info("restore started backup_id=%s", verified.backup_id)
             restored = BackupService.restore(
                 args.artifact,
@@ -302,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
                 media,
                 schema_revision(),
                 confirmed=True,
+                scratch=scratch,
             )
             logger.info("restore completed backup_id=%s", restored.backup_id)
             return 0
@@ -316,9 +321,12 @@ def main(argv: list[str] | None = None) -> int:
                 or not args.key.endswith(ARTIFACT_SUFFIX)
             ):
                 raise BackupError("Invalid scheduled backup key")
+            if not 1 <= args.keep <= 30:
+                raise BackupError("Scheduled retention must be between 1 and 30 backups")
             artifact = Path(settings.backup_staging_dir) / args.key
             print(json.dumps(publish_scheduled_backup(
                 artifact, list(dict.fromkeys(args.destinations)), Path(settings.appliance_data_dir) / "config",
+                keep_last=args.keep,
             )))
             return 0
 

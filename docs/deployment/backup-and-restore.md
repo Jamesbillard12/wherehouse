@@ -11,16 +11,21 @@ canonical media is collected.
 On the Pi appliance, `wherehouse-backup create [local|dropbox]` performs this quiescing around the
 same CLI. Appliance updates invoke it before changing images or running migrations.
 
-`BACKUP_STAGING_DIR` is a local working destination for finalized, verified artifacts and defaults to
-`./backup-staging`. Provider storage follows verification. The local artifact remains if upload/copy
-fails, and successful staging artifacts remain until the operator removes them under normal storage
-policy; monitor this directory's disk use.
+`BACKUP_STAGING_DIR` holds temporary snapshot files and finalized artifacts and defaults to
+`./backup-staging`. Allow room for the database dump, media, and archive on that filesystem.
+Backup creation checks for 512 MiB of free space in addition to upcoming media and archive writes.
+Clean CLI restores also use this staging filesystem. They check for room to extract the archive
+plus 512 MiB before importing PostgreSQL. Allow additional space on the database and media
+destinations for the restored data. Provider storage follows verification. The local artifact
+remains if upload or copy fails. Successful staging artifacts remain until the operator removes
+them under normal storage policy. Monitor this directory's disk use.
 
 ## Local disk or mounted external SSD
 
 Create and mount the destination first, then save it with the server-side admin CLI. WhereHouse
-intentionally does not create the destination: an absent or unmounted SSD therefore fails instead of
-silently writing to the system disk.
+registers it with a hidden, private identity marker. If the drive disappears or another drive takes
+its place, WhereHouse refuses operations against the configured destination, even when the mount
+directory still exists. Reconnect the original drive to resume.
 
 ```bash
 python -m app.application.backups.cli configure-local /mnt/wherehouse-backups \
@@ -41,6 +46,11 @@ environment fallback when no saved configuration exists. The `destinations` comm
 path, mount/write health, and available bytes to the server administrator; authenticated client status
 receives the friendly label, health state, and used, available, and total bytes for the
 configured backup filesystem.
+
+If an older saved destination has no identity marker, mount the intended drive and run
+`configure-local` again with its existing path and label. This registers the destination and
+preserves existing archives. Environment-only local paths continue to use their host-managed mount
+configuration.
 
 Writes use a hidden `.incomplete` sibling, check available bytes, flush/fsync, and atomically rename.
 Missing mounts, insufficient space, permission errors, disconnect/write failures, and missing objects
@@ -73,6 +83,10 @@ friendly local/external-storage health without exposing absolute paths. Web can 
 disconnect, and run Dropbox backup. Mobile presents status and last success only. Local destination
 configuration and raw-path health remain CLI-only.
 
+The web **Back up now** action verifies a readback from Dropbox before reporting success. Keep enough
+primary storage for the snapshot and a verification copy. **Backup history** lists recent stored
+files by destination. For restore eligibility, use the separate restore workflow.
+
 ## Scheduled backups
 
 In **Settings → Backup & Restore → Backup schedule**, an appliance owner can choose Daily,
@@ -82,8 +96,9 @@ the browser closed and catches up once after a missed run when the app and prima
 available.
 
 WhereHouse pauses API writes while capturing a consistent snapshot, then starts the app again
-before storing and verifying the archive. It retains up to seven verified scheduled backups per
-destination and leaves manual and pre-update backups alone. The page reports the next run,
+before storing and verifying the archive. Owners can choose to retain 1–30 verified scheduled
+backups per destination. The default is seven. Older verified copies are removed after verifying a
+new scheduled backup. Manual and pre-update backups are kept. The page reports the next run,
 last successful backups, and any errors. Connecting or changing Dropbox requires explicit approval
 of scheduled uploads for that connection. Manual backups remain available between scheduled runs.
 

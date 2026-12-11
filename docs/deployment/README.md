@@ -2,6 +2,7 @@
 
 - [Local development](../development/local-development.md)
 - [Raspberry Pi](raspberry-pi.md)
+- [NAS storage and disaster recovery hardening](storage-hardening.md)
 - [Application OTA updates](application-ota.md)
 - [PostgreSQL maintenance updates](postgresql-ota.md)
 - [Raspberry Pi physical validation](../product/raspberry-pi-validation.md)

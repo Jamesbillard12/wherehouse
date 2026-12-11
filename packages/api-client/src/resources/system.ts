@@ -1,5 +1,5 @@
 import { apiRequest } from '../client'
-import type { ApplianceStorageStatus, ApplianceUpdateStatus, AutomaticUpdatePolicy, PrinterDiscovery, RemoteAdministrationStatus, SystemStatus } from '../types'
+import type { ApplianceStorageStatus, ApplianceUpdateStatus, AutomaticUpdatePolicy, NasQuotaStatus, PrinterDiscovery, RemoteAdministrationStatus, SystemStatus } from '../types'
 
 export function getSystemStatus(baseUrl?: string): Promise<SystemStatus> {
   return apiRequest('/system/status', { baseUrl })
@@ -107,6 +107,10 @@ export function enableNetworkStorage(token: string, username: string, password: 
 
 export function disableNetworkStorage(token: string, baseUrl?: string) {
   return apiRequest<ApplianceStorageStatus>('/system/nas/disable', { baseUrl, token, method: 'POST' })
+}
+
+export function setNetworkStorageQuota(token: string, limitGiB: number) {
+  return apiRequest<NasQuotaStatus>('/system/nas/quota', { token, method: 'PUT', body: { limitGiB } })
 }
 
 export function getRemoteAdministrationStatus(token: string, baseUrl?: string) {

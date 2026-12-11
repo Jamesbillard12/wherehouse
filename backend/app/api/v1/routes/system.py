@@ -113,6 +113,7 @@ class BackupScheduleRequest(BaseModel):
     timeZone: str = Field(min_length=1, max_length=128)
     weekday: int = Field(ge=0, le=6)
     destinations: list[Literal["local", "dropbox"]] = Field(max_length=2)
+    retentionCount: int | None = Field(default=None, strict=True, ge=1, le=30)
 
 
 class PrepareStorageRequest(BaseModel):
@@ -134,6 +135,10 @@ class MigrateStorageRequest(BaseModel):
 class EnableNasRequest(BaseModel):
     username: str = Field(min_length=1, max_length=31)
     password: str = Field(min_length=12, max_length=128)
+
+
+class NasQuotaRequest(BaseModel):
+    limitGiB: int = Field(strict=True, ge=1, le=1024**2)
 
 
 class EnableRemoteAdminRequest(BaseModel):
@@ -244,7 +249,7 @@ async def set_backup_schedule(
     await require_instance_owner(principal, session)
     if not get_settings().storage_management_enabled:
         raise HTTPException(status_code=404, detail="Appliance backup scheduling is unavailable")
-    return await appliance_request("backup.schedule.set", body.model_dump())
+    return await appliance_request("backup.schedule.set", body.model_dump(exclude_none=True))
 
 
 @router.get("/system/storage")
@@ -285,6 +290,14 @@ async def enable_nas(body: EnableNasRequest, principal: PrincipalDep, session: S
 async def disable_nas(principal: PrincipalDep, session: SessionDep) -> dict:
     await require_appliance_owner(principal, session)
     return await appliance_request("nas.disable")
+
+
+@router.put("/system/nas/quota")
+async def set_nas_quota(body: NasQuotaRequest, principal: PrincipalDep, session: SessionDep) -> dict:
+    if principal.method != "user_session":
+        raise HTTPException(status_code=403, detail="An instance owner must sign in to change the NAS quota")
+    await require_instance_owner(principal, session)
+    return await appliance_request("nas.quota.set", body.model_dump())
 
 
 @router.get("/system/remote-administration")

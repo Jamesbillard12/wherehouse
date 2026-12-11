@@ -35,8 +35,8 @@ function timeZoneLabel(zone: string) {
 }
 
 function editable(schedule: BackupSchedule): BackupScheduleSettings {
-  const { frequency, time, timeZone, weekday, destinations } = schedule
-  return { frequency, time, timeZone, weekday, destinations }
+  const { frequency, time, timeZone, weekday, destinations, retentionCount } = schedule
+  return { frequency, time, timeZone, weekday, destinations, retentionCount }
 }
 
 export function BackupScheduleCard({ token, dropboxConnected }: { token: string; dropboxConnected: boolean }) {
@@ -44,6 +44,7 @@ export function BackupScheduleCard({ token, dropboxConnected }: { token: string;
   const frequencyId = useId()
   const weekdayId = useId()
   const timeId = useId()
+  const retentionId = useId()
   const [schedule, setSchedule] = useState<BackupSchedule | null>()
   const [form, setForm] = useState<BackupScheduleSettings>()
   const [loadingError, setLoadingError] = useState<string | null>(null)
@@ -155,7 +156,13 @@ export function BackupScheduleCard({ token, dropboxConnected }: { token: string;
                 </div>
                 {!dropboxConnected && <p className="backup-schedule-hint">Connect Dropbox above to schedule uploads.</p>}
               </fieldset>
-              <p className="backup-schedule-hint">Keeps seven verified scheduled backups per destination. WhereHouse may briefly disconnect while taking a snapshot.</p>
+              {schedule.retentionCount !== undefined && <div className="grid gap-1.5">
+                <label htmlFor={retentionId}>Scheduled backups to keep per destination</label>
+                <Input id={retentionId} className="backup-schedule-field" type="number" min={1} max={30} step={1}
+                  value={form.retentionCount ?? ''} required
+                  onChange={event => change({ retentionCount: event.target.valueAsNumber })} />
+              </div>}
+              <p className="backup-schedule-hint">WhereHouse removes older scheduled copies only after verifying a new backup. Manual backups stay available. The app may briefly disconnect while taking a snapshot.</p>
             </>
           )}
         </fieldset>

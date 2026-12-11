@@ -50,7 +50,8 @@ class NasPermissionsTests(unittest.TestCase):
             self.assert_permissions()
             if self.probe_fails:
                 raise subprocess.CalledProcessError(1, command)
-        return subprocess.CompletedProcess(command, 0, stdout="7c574844-f60a-49ef-a208-78d453504b63\n")
+        suffix = " /application" if "UUID,FSROOT" in command else ""
+        return subprocess.CompletedProcess(command, 0, stdout=f"7c574844-f60a-49ef-a208-78d453504b63{suffix}\n")
 
     def assert_permissions(self):
         self.assertEqual(stat.S_IMODE(self.parent.stat().st_mode), 0o710)
@@ -113,7 +114,7 @@ class NasPermissionsTests(unittest.TestCase):
         self.probe_fails = True
         with self.assertRaisesRegex(RuntimeError, "could not traverse the share parent"):
             ops.repair_nas_permissions(self.root)
-        with patch.object(ops, "list_storage_devices", return_value=[]), patch.object(Path, "is_mount", return_value=True):
+        with patch.object(ops, "list_storage_devices", return_value=[]):
             nas = ops.appliance_status(self.root)["nas"]
         self.assertFalse(nas["available"])
         self.assertIn("read and write Shared", nas["permissionError"])

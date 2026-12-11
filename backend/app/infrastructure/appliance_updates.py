@@ -13,7 +13,7 @@ class ApplianceUpdateClient:
 
     def request(self, operation: str, payload: dict | None = None) -> dict:
         allowed = {"status", "check", "install", "storage.status", "storage.setup", "storage.prepare",
-                   "storage.migrate", "nas.enable", "nas.disable", "remote_admin.status",
+                   "storage.migrate", "nas.enable", "nas.disable", "nas.quota.set", "remote_admin.status",
                    "remote_admin.enable", "remote_admin.disable", "update_policy.status",
                    "update_policy.set", "backup.schedule", "backup.schedule.set",
                    "printer.options", "printer.select", "restore.status", "restore.start",

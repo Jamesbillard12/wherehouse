@@ -56,6 +56,7 @@ export type BackupDestinationStatus = {
   management: 'web' | 'cli'
   message: string | null
   capacity?: { total_bytes: number; used_bytes: number; free_bytes: number } | null
+  shares_primary_filesystem?: boolean | null
 }
 
 export type BackupStatus = {
@@ -119,10 +120,19 @@ export type StorageDevice = {
 export type ApplianceStorageStatus = {
   schemaVersion: 1; primary: 'internal' | 'external'; filesystemUuid: string | null
   device?: { id: string } | null
-  phase: 'healthy' | 'low_space' | 'preparing' | 'prepared' | 'migrating' | 'unavailable' | 'failed'
+  phase: 'healthy' | 'low_space' | 'critical' | 'preparing' | 'prepared' | 'migrating' | 'unavailable' | 'failed'
   message: string; devices: StorageDevice[]; mountPoint: string | null
   usage: { totalBytes: number; usedBytes: number; freeBytes: number; percentUsed: number } | null
-  nas: { enabled: boolean; available: boolean; share: 'Shared'; username: string | null; server: string; address: string }
+  nas: {
+    enabled: boolean; available: boolean; share: 'Shared'; username: string | null; server: string; address: string
+    permissionError?: string; availabilityMessage?: string; quotaError?: string
+    quota?: NasQuotaStatus
+  }
+}
+
+export type NasQuotaStatus = {
+  limitBytes: number | null; usedBytes: number; limitFiles: number | null; usedFiles: number
+  maximumNewLimitGiB: number; reservedBytes: number
 }
 
 export type RemoteAdministrationStatus = {

@@ -16,6 +16,7 @@ export function runRemoteBackup(
       baseUrl,
       method: "POST",
       token,
+      timeoutMs: 600_000,
     },
   );
 }
@@ -47,12 +48,19 @@ export function disconnectDropbox(token: string, baseUrl?: string) {
 
 export type BackupScheduleDestination = "local" | "dropbox";
 
+export type BackupHistoryEntry = { key: string; stored_at: string | null; size: number };
+
+export function getBackupHistory(token: string, provider: BackupScheduleDestination) {
+  return apiRequest<BackupHistoryEntry[]>(`/backups/history?provider=${provider}`, { token, timeoutMs: 90_000 });
+}
+
 export type BackupScheduleSettings = {
   frequency: "off" | "daily" | "weekly";
   time: string;
   timeZone: string;
   weekday: number;
   destinations: BackupScheduleDestination[];
+  retentionCount?: number;
 };
 
 export type BackupSchedule = BackupScheduleSettings & {

@@ -61,8 +61,10 @@ import type { SettingsSection } from "../../shared/utils/navigation";
 
 import { ExternalDriveSetup, useExternalDriveSetup } from "../storage/ExternalDriveSetup";
 import { BackupRestoreCard } from "./BackupRestoreCard";
+import { BackupHistoryCard } from "./BackupHistoryCard";
 import { BackupScheduleCard } from "./BackupScheduleCard";
 import { DropboxConnectDialog } from "./DropboxConnectDialog";
+import { NasQuotaSettings } from "./NasQuotaSettings";
 import { PostgresUpdateCard } from "./PostgresUpdateCard";
 import { PrinterSettings } from "./PrinterSettings";
 
@@ -174,14 +176,16 @@ function StorageSettings({ isOwner, token }: { isOwner: boolean; token: string }
   const setup = useExternalDriveSetup(token);
   const { status } = setup;
   const primaryDevice = status?.primary === "external" ? status.devices.find((drive) => drive.primary) : null;
+  const storageTone = status?.phase === "low_space" ? "warning"
+    : status?.phase === "critical" || status?.phase === "unavailable" || status?.phase === "failed" ? "error" : null;
   return <>
     <p className="eyebrow">Appliance data</p><h2>Storage</h2>
     <div className="settings-card"><h3>Primary storage</h3>
       <p><strong>{status?.primary === "external" ? "External USB drive" : "Internal SD card"}</strong></p>
       {primaryDevice ? <p>{primaryDevice.vendor ? `${primaryDevice.vendor} ` : ""}{primaryDevice.model ?? "USB drive"}<br />
-        {(primaryDevice.capacityBytes / 1_000_000_000).toFixed(0)} GB · {primaryDevice.filesystem ?? "Unknown filesystem"}
-        {primaryDevice.usage ? <><br />{(primaryDevice.usage.usedBytes / 1_000_000_000).toFixed(1)} GB used · {(primaryDevice.usage.freeBytes / 1_000_000_000).toFixed(1)} GB free</> : null}</p> : null}
-      <p className="muted">{status?.message ?? "Loading storage status…"}</p>
+        {(primaryDevice.capacityBytes / 1_000_000_000).toFixed(0)} GB · {primaryDevice.filesystem ?? "Unknown filesystem"}</p> : null}
+      {storageTone ? <StatusMessage tone={storageTone}>{status?.message}</StatusMessage>
+        : <p className="muted">{status?.message ?? "Loading storage status…"}</p>}
       {status?.usage ? <p>{(status.usage.totalBytes / 1_000_000_000).toFixed(1)} GB total · {(status.usage.usedBytes / 1_000_000_000).toFixed(1)} GB used · {(status.usage.freeBytes / 1_000_000_000).toFixed(1)} GB free ({status.usage.percentUsed}% used)</p> : null}
       {status?.filesystemUuid ? <small>Filesystem ID {status.filesystemUuid}</small> : null}
     </div>
@@ -209,7 +213,11 @@ function NetworkStorageSettings({ isOwner, token }: { isOwner: boolean; token: s
   async function disable() { setBusy(true); setError(null); try { await disableNetworkStorage(token); await refresh(); setConfirmingDisable(false); } catch (reason) { setError(message(reason)); } finally { setBusy(false); } }
   return <>
     <p className="eyebrow">Authenticated SMB sharing</p><h2>Network Storage</h2>
-    <div className="settings-card"><h3>Status: {status?.nas.enabled ? "Enabled" : "Disabled"}</h3>
+    <div className="settings-card"><h3>{!status ? "Loading network storage…" : status.nas.enabled
+      ? (status.nas.available ? "Network storage enabled" : "Network storage unavailable") : "Network storage disabled"}</h3>
+      {status?.nas.enabled && !status.nas.available ? <StatusMessage tone="warning">
+        {status.nas.permissionError ?? status.nas.availabilityMessage ?? status.nas.quotaError ?? status.message}
+      </StatusMessage> : null}
       {status?.nas.enabled ? <><p>Server <strong>{status.nas.server}</strong><br />Protocol <strong>SMB</strong><br />Share <strong>Shared</strong></p><p><code>{status.nas.address}</code><br /><code>\\\\{status.nas.server}\\Shared</code></p>
         {isOwner ? <><form onSubmit={(event) => void enable(event)}><input name="username" type="hidden" value={status.nas.username ?? ""} /><label>New password<Input autoComplete="new-password" minLength={12} name="password" required type="password" /></label><label>Confirm new password<Input autoComplete="new-password" minLength={12} name="passwordConfirmation" required type="password" /></label><Button pending={busy} type="submit">Change Password</Button></form><Button disabled={busy} onClick={() => setConfirmingDisable(true)} variant="destructive">Disable Network Storage</Button></> : null}</> : status?.primary !== "external" ?
         <p>Network Storage requires an external primary drive so ordinary files never fill the appliance SD card.</p> :
@@ -219,6 +227,9 @@ function NetworkStorageSettings({ isOwner, token }: { isOwner: boolean; token: s
           <label>Confirm password<Input autoComplete="new-password" minLength={12} name="passwordConfirmation" required type="password" /></label>
           {isOwner ? <Button className="primary-button" pending={busy} type="submit">Enable Network Storage</Button> : null}</form>}
     </div>{error && !confirmingDisable ? <div className="alert">{error}</div> : null}
+    {status?.nas.quota ? <NasQuotaSettings quota={status.nas.quota} isOwner={isOwner} token={token} onSaved={refresh} /> : null}
+    {status?.nas.enabled && status.nas.available && !status.nas.quota && !status.nas.quotaError
+      ? <StatusMessage tone="warning">Shared has no enforced quota on this drive. Large transfers can fill primary storage.</StatusMessage> : null}
     <ConfirmDialog busy={busy} confirmLabel="Disable sharing" description="Devices will immediately lose access to the Shared folder. WhereHouse application data and backups are not affected." destructive error={error} onCancel={() => { setConfirmingDisable(false); setError(null); }} onConfirm={disable} open={confirmingDisable} title="Disable Network Storage?" />
   </>;
 }
@@ -446,6 +457,9 @@ function Backups({ isOwner, token }: { isOwner: boolean; token: string }) {
         onConfirm={disconnect} open={confirmingDisconnect} title="Remove Dropbox connection?" />
       {isOwner && status ? <BackupScheduleCard token={token}
         dropboxConnected={status.destinations.some(destination => destination.provider === "dropbox" && destination.state === "connected")} /> : null}
+      {isOwner && status ? <BackupHistoryCard token={token} sources={status.destinations.flatMap(destination =>
+        destination.configured && (destination.provider === "local" || destination.provider === "dropbox") ? [destination.provider] : []
+      )} /> : null}
       {isOwner && status ? <BackupRestoreCard token={token}
         dropboxConnected={status.destinations.some(destination => destination.provider === "dropbox" && destination.state === "connected")} /> : null}
     </>
@@ -517,6 +531,9 @@ export function BackupStatusPanel({
               <span>{formatStorageBytes(destination.capacity.free_bytes)} available</span>
             </div>
           ) : null}
+          {destination.shares_primary_filesystem ? <StatusMessage tone="warning">
+            These backups share the primary filesystem. Keep another copy on Dropbox or a separate physical drive.
+          </StatusMessage> : null}
           <p>
             {destination.last_successful_backup_at
               ? `Last successful backup: ${formatDate(destination.last_successful_backup_at)}`

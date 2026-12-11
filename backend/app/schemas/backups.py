@@ -21,9 +21,16 @@ class BackupDestinationStatusRead(BaseModel):
     management: Literal["web", "cli"]
     message: str | None
     capacity: StorageCapacityRead | None = None
+    shares_primary_filesystem: bool | None = None
 
 
 class BackupStatusRead(BaseModel):
     scope: Literal["instance"]
     overall: Literal["protected", "backup_due", "needs_attention", "no_backup_configured"]
     destinations: list[BackupDestinationStatusRead]
+
+
+class BackupHistoryEntry(BaseModel):
+    key: str
+    stored_at: datetime | None
+    size: int
