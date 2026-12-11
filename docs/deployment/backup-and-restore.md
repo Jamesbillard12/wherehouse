@@ -11,10 +11,14 @@ canonical media is collected.
 On the Pi appliance, `wherehouse-backup create [local|dropbox]` performs this quiescing around the
 same CLI. Appliance updates invoke it before changing images or running migrations.
 
-`BACKUP_STAGING_DIR` is a local working destination for finalized, verified artifacts and defaults to
-`./backup-staging`. Provider storage follows verification. The local artifact remains if upload/copy
-fails, and successful staging artifacts remain until the operator removes them under normal storage
-policy; monitor this directory's disk use.
+`BACKUP_STAGING_DIR` holds temporary snapshot files and finalized artifacts and defaults to
+`./backup-staging`. Allow room for the database dump, media, and archive on that filesystem.
+Backup creation checks for 512 MiB of free space in addition to upcoming media and archive writes.
+Clean CLI restores also use this staging filesystem. They check for room to extract the archive
+plus 512 MiB before importing PostgreSQL. Allow additional space on the database and media
+destinations for the restored data. Provider storage follows verification. The local artifact
+remains if upload or copy fails. Successful staging artifacts remain until the operator removes
+them under normal storage policy. Monitor this directory's disk use.
 
 ## Local disk or mounted external SSD
 

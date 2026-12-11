@@ -10,6 +10,10 @@ class BackupCompatibilityError(BackupError):
     pass
 
 
+class BackupCapacityError(BackupError):
+    """The backup or restore working filesystem has insufficient space."""
+
+
 class BackupProviderError(BackupError):
     pass
 

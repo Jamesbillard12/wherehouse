@@ -8,9 +8,10 @@ import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import uuid4
 
+from app.application.backups.capacity import report_capacity_errors, require_workspace_space
 from app.application.backups.errors import BackupCompatibilityError, BackupIntegrityError
 from app.application.backups.models import (
     ARTIFACT_SUFFIX,
@@ -25,12 +26,16 @@ CHECKSUMS_NAME = "checksums.json"
 DATABASE_NAME = "database/postgres.dump"
 
 
-def sha256_file(path: Path) -> str:
+def _sha256_stream(handle: BinaryIO) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
+    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        digest.update(chunk)
     return digest.hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    with path.open("rb") as handle:
+        return _sha256_stream(handle)
 
 
 def _safe_member(name: str) -> bool:
@@ -48,7 +53,10 @@ def create_artifact(
     *,
     scheduled: bool = False,
 ) -> Path:
-    destination_dir.mkdir(parents=True, exist_ok=True)
+    operation = "Backup creation"
+    with report_capacity_errors(operation):
+        destination_dir.mkdir(parents=True, exist_ok=True)
+    require_workspace_space(destination_dir, operation)
     backup_id = str(uuid4())
     created_at = datetime.now(UTC)
     prefix = SCHEDULED_BACKUP_PREFIX if scheduled else "wherehouse-"
@@ -56,11 +64,15 @@ def create_artifact(
     final_path = destination_dir / name
     temporary_path = destination_dir / f".{name}.incomplete"
 
-    with tempfile.TemporaryDirectory(prefix="wherehouse-backup-") as raw_workspace:
+    with (
+        report_capacity_errors(operation),
+        tempfile.TemporaryDirectory(prefix=".wherehouse-backup-", dir=destination_dir) as raw_workspace,
+    ):
         workspace = Path(raw_workspace)
         database_path = workspace / DATABASE_NAME
         database_path.parent.mkdir(parents=True)
         database.create_snapshot(database_path)
+        require_workspace_space(workspace, operation)
 
         media_entries: list[dict[str, Any]] = []
         for key in media.list_keys():
@@ -69,6 +81,7 @@ def create_artifact(
             stored = media.get(key)
             if stored is None:
                 raise BackupIntegrityError(f"Referenced media disappeared during backup: {key}")
+            require_workspace_space(workspace, operation, len(stored.content))
             media_path = workspace / "media" / key
             media_path.parent.mkdir(parents=True, exist_ok=True)
             media_path.write_bytes(stored.content)
@@ -105,7 +118,9 @@ def create_artifact(
             with zipfile.ZipFile(temporary_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 for path in sorted(workspace.rglob("*")):
                     if path.is_file():
+                        require_workspace_space(workspace, operation, path.stat().st_size)
                         archive.write(path, path.relative_to(workspace).as_posix())
+            require_workspace_space(workspace, operation)
             os.replace(temporary_path, final_path)
         finally:
             temporary_path.unlink(missing_ok=True)
@@ -146,7 +161,8 @@ def verify_artifact(artifact: Path) -> VerifiedBackup:
                     or not expected.startswith("sha256:")
                 ):
                     raise BackupIntegrityError(f"Missing or malformed checksum entry: {name}")
-                actual = hashlib.sha256(archive.read(name)).hexdigest()
+                with archive.open(name) as handle:
+                    actual = _sha256_stream(handle)
                 if actual != expected.removeprefix("sha256:"):
                     raise BackupIntegrityError(f"Checksum mismatch: {name}")
             declared = {DATABASE_NAME, MANIFEST_NAME}
@@ -184,9 +200,13 @@ def verify_artifact(artifact: Path) -> VerifiedBackup:
 
 def extract_verified(artifact: Path, destination: Path) -> dict[str, Any]:
     verify_artifact(artifact)
-    destination.mkdir(parents=True, exist_ok=False)
-    with zipfile.ZipFile(artifact) as archive:
-        for member in archive.infolist():
+    operation = "Restore extraction"
+    with report_capacity_errors(operation), zipfile.ZipFile(artifact) as archive:
+        staging = next(parent for parent in destination.parents if parent.exists())
+        members = archive.infolist()
+        require_workspace_space(staging, operation, sum(member.file_size for member in members))
+        destination.mkdir(parents=True, exist_ok=False)
+        for member in members:
             if not _safe_member(member.filename):
                 raise BackupIntegrityError("Backup contains an unsafe path")
             target = destination / member.filename

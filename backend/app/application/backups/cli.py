@@ -297,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
             if storage.list_keys():
                 raise BackupError("Restore media destination is not empty; use a clean environment")
             media = SelectedMediaRepository(storage, [])
+            scratch = Path(settings.backup_staging_dir)
+            scratch.mkdir(parents=True, exist_ok=True)
             logger.info("restore started backup_id=%s", verified.backup_id)
             restored = BackupService.restore(
                 args.artifact,
@@ -304,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
                 media,
                 schema_revision(),
                 confirmed=True,
+                scratch=scratch,
             )
             logger.info("restore completed backup_id=%s", restored.backup_id)
             return 0

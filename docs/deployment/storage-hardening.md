@@ -41,8 +41,13 @@ validating an in-place conversion path are separate operations.
 ## Validation completed
 
 - A local synthetic backup restored into a separate, empty PostgreSQL 17.12 instance via the
-  existing CLI. Workspace and owner membership, inventory quantity, QR ID and image contents matched.
-  The session credential was excluded, and a second restore into the populated target was refused.
+  existing CLI in an ARM64 container. The archive was stored in and retrieved from a registered
+  local destination. Workspace and owner membership, inventory quantity, QR ID and image contents
+  matched. The session credential was excluded, and a second restore into the populated target was
+  refused.
+- Automated tests simulate a full staging filesystem, a quota error during snapshot creation, and
+  insufficient capacity for expanded restore contents. Backup failures clean up partial files and
+  restore preflight runs before writing to the target database or media store.
 - The Pi 4's ARM64 kernel enforced block and inode limits on a scratch ext4 filesystem created in
   RAM. The production quota routine was also verified on a separate RAM-backed filesystem through
   setting, concurrent writes, space recovery and remount. The app, its real USB drive and Samba

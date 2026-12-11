@@ -11,6 +11,7 @@ from app.application.backups.artifact import (
     sha256_file,
     verify_artifact,
 )
+from app.application.backups.capacity import WORKSPACE_RESERVE, report_capacity_errors
 from app.application.backups.errors import (
     BackupIntegrityError,
     BackupProviderError,
@@ -56,7 +57,7 @@ class BackupService:
     def store_verified(self, artifact: Path) -> StoredBackup:
         expected = verify_artifact(artifact)
         checksum = sha256_file(artifact)
-        required = artifact.stat().st_size + 512 * 1024**2
+        required = artifact.stat().st_size + WORKSPACE_RESERVE
         if shutil.disk_usage(artifact.parent).free < required:
             raise BackupProviderError("Free up primary storage before verifying a backup copy.")
         stored = self.provider.store(artifact, artifact.name)
@@ -98,16 +99,15 @@ class BackupService:
             raise RestoreSafetyError(
                 f"Backup schema {verified.schema_revision} is incompatible with required schema {expected_schema_revision}"
             )
-        with tempfile.TemporaryDirectory(prefix="wherehouse-restore-", dir=scratch) as raw_workspace:
+        with (
+            report_capacity_errors("Restore"),
+            tempfile.TemporaryDirectory(prefix="wherehouse-restore-", dir=scratch) as raw_workspace,
+        ):
             workspace = Path(raw_workspace) / "contents"
             manifest = extract_verified(artifact, workspace)
-            staged_media = Path(raw_workspace) / "media"
-            source_media = workspace / "media"
-            if source_media.exists():
-                shutil.copytree(source_media, staged_media)
             database.restore_snapshot(workspace / DATABASE_NAME)
             for item in manifest.get("media", []):
-                source = staged_media / item["key"]
+                source = workspace / "media" / item["key"]
                 media.put(item["key"], source.read_bytes(), item["content_type"])
         return verified
 

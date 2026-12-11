@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import json
 import zipfile
+from errno import EDQUOT, ENOSPC
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from app.application.backups.artifact import create_artifact, verify_artifact
+from app.application.backups import capacity
+from app.application.backups.artifact import DATABASE_NAME, create_artifact, verify_artifact
 from app.application.backups.errors import (
+    BackupCapacityError,
     BackupCompatibilityError,
     BackupIntegrityError,
     RestoreSafetyError,
@@ -149,6 +153,82 @@ def test_database_failure_leaves_no_artifact(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="pg_dump failed"):
         create_artifact(tmp_path, FailedDatabase(), FakeMedia(), "0012", "0.0.1")
     assert not list(tmp_path.iterdir())
+
+
+def test_backup_uses_configured_staging_for_the_database_dump(tmp_path: Path) -> None:
+    class StagedDatabase(FakeDatabase):
+        def create_snapshot(self, destination: Path) -> None:
+            assert destination.parents[2] == tmp_path
+            super().create_snapshot(destination)
+
+    artifact = create_artifact(tmp_path, StagedDatabase(), FakeMedia(), "0012", "dev")
+    assert list(tmp_path.iterdir()) == [artifact]
+
+
+def test_backup_checks_capacity_before_creating_snapshot(tmp_path: Path, monkeypatch) -> None:
+    class UnusedDatabase(FakeDatabase):
+        def create_snapshot(self, destination: Path) -> None:
+            pytest.fail("Snapshot started with insufficient space")
+
+    monkeypatch.setattr(capacity, "disk_usage", lambda _: SimpleNamespace(free=0))
+    with pytest.raises(BackupCapacityError, match="Backup creation needs"):
+        create_artifact(tmp_path, UnusedDatabase(), FakeMedia(), "0012", "dev")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("errno", [ENOSPC, EDQUOT])
+def test_backup_cleans_partial_snapshot_on_capacity_error(tmp_path: Path, errno: int) -> None:
+    class DiskFullDatabase(FakeDatabase):
+        def create_snapshot(self, destination: Path) -> None:
+            super().create_snapshot(destination)
+            raise OSError(errno, "simulated disk write failure")
+
+    with pytest.raises(BackupCapacityError, match="ran out of space or exceeded a filesystem quota"):
+        create_artifact(tmp_path, DiskFullDatabase(), FakeMedia(), "0012", "dev")
+    assert not list(tmp_path.iterdir())
+
+
+def test_backup_cleans_partial_archive_on_capacity_error(tmp_path: Path, monkeypatch) -> None:
+    write = zipfile.ZipFile.write
+
+    def write_then_fail(archive, path, name):
+        write(archive, path, name)
+        raise OSError(ENOSPC, "simulated archive write failure")
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", write_then_fail)
+    with pytest.raises(BackupCapacityError, match="ran out of space"):
+        create_artifact(tmp_path, FakeDatabase(), FakeMedia(), "0012", "dev")
+    assert not list(tmp_path.iterdir())
+
+
+def test_restore_checks_expanded_size_before_touching_the_targets(tmp_path: Path, monkeypatch) -> None:
+    source_media = FakeMedia()
+    source_media.put("items/large.jpg", b"x" * (2 * 1024**2), "image/jpeg")
+    artifact = create_artifact(tmp_path, FakeDatabase(), source_media, "0012", "dev")
+    database = FakeDatabase()
+    target_media = FakeMedia()
+    target_media.images.clear()
+    free_bytes = capacity.WORKSPACE_RESERVE + artifact.stat().st_size
+    monkeypatch.setattr(capacity, "disk_usage", lambda _: SimpleNamespace(free=free_bytes))
+
+    with pytest.raises(BackupCapacityError, match="Restore extraction needs"):
+        BackupService.restore(artifact, database, target_media, "0012", confirmed=True, scratch=tmp_path)
+
+    assert database.restored is None
+    assert target_media.images == {}
+    assert list(tmp_path.iterdir()) == [artifact]
+
+
+def test_verifier_streams_database_and_media(tmp_path: Path, monkeypatch) -> None:
+    artifact = create_artifact(tmp_path, FakeDatabase(), FakeMedia(), "0012", "dev")
+    read = zipfile.ZipFile.read
+
+    def read_metadata_only(self, name, *args, **kwargs):
+        assert name not in {DATABASE_NAME, "media/items/a.jpg"}
+        return read(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", read_metadata_only)
+    assert verify_artifact(artifact).media_count == 1
 
 
 def test_restore_options_require_a_receipt_for_this_appliance_and_schema(tmp_path: Path) -> None:
